@@ -11,6 +11,7 @@
 - Argon2id route ticket (params 0/1);
 - динамическая `junq_policy`: onion/e2e/sig/cell/plaintext/hops отдельно;
 - cover-ячейки + scheduler и entropy pool из наблюдений;
+- stateful circuit: setup, per-hop keys, data/cover без per-cell KEM/PoW;
 - `junq_service` + `junq_client`;
 - loopback E2E A → R1 → R2 → R3 → B, включая `compact` профиль
   (`test_e2e_onion`).
@@ -64,8 +65,8 @@ token, persistent identity, fuzz, cover/batching.
   постоянные TCP-линки, но onion-ячейки идут как датаграммы по `next_hop`.
 - Cover первого уровня уже есть: валидная onion-ячейка того же размера,
   финальный узел её дропает, scheduler шлёт с фиксированным интервалом +
-  jitter. Цель cover — **глобальный наблюдатель**, а не relay: входной
-  relay может отличить cover по отсутствию тикета, и это допустимо.
+  jitter. Цель cover — **глобальный наблюдатель**, а не relay. Stateless
+  cover не платит тикет, circuit cover идёт как data и на relay неотличим.
   Для constant-rate нужно `batch_max <= batch_min`: за tick уходит ровно
   `batch_min` ячеек, real + cover; очередь real ограничена.
 - Cover/data наблюдения смешиваются в entropy pool beacon'а; reveal =
@@ -542,26 +543,29 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 - batching: `batch_interval_ms`, `batch_min`, `batch_max`; real cells
   копятся в bounded queue, tick отправляет до `batch_max` и добивает cover
   до `batch_min`.
+- circuit: `junq_circuit_open` строит setup через 1–3 relay, несёт один
+  Argon2id ticket, relay хранят `{circuit_id, next_hop, data_key, expiry}`;
+  data/cover идут по `circuit_id` + seq, без KEM ct и без тикета. Circuit
+  cover финальный service дропает так же, как stateless cover.
 - cover/data/control наблюдения смешиваются в entropy pool beacon'а;
   cover/data — через секретное сэмплирование (`entropy_sample_bits`,
   default 3 = ~1/8), control — полностью. Reveal следующей эпохи зависит
   от pool и секретного random.
 
-Ограничения:
+Ограничения circuit v0:
 
-- cover не платит Argon2id, поэтому входной relay видит отсутствие тикета;
-  это осознанно: cover защищает от глобального наблюдателя, не от relay;
-- при `cover_enabled` клиент требует `batch_max <= batch_min`, чтобы за
-  tick уходило ровно `batch_min` ячеек;
-- нет circuit handshake/admission token; это нужно для цены и метаданных,
-  а не для базового cover.
+- setup без ACK/retry: клиент должен пропустить transport tick перед data;
+- прямой setup в поздний relay с валидным/отсутствующим тикетом может
+  обойти оплату входного relay — нужен подписанный admission token;
+- circuit живёт 60 s; close/rekey/cleanup-политика минимальны;
+- circuit cover неотличим от DATA на relay, но глобальный наблюдатель всё
+  ещё видит объём/тайминг.
 
 Дальше:
 
-1. Circuit handshake: состояние на relay, admission token, один Argon2id
-   на circuit, data/cover-ячейки без per-cell KEM/PoW.
-2. После этого cover перестаёт отличаться от DATA по наличию тикета.
-3. Затем — более сильная неотличимость объёма/тайминга и sender/recipient
+1. Setup ACK/retry и подписанный admission token.
+2. Circuit close/rekey и более строгий TTL/cleanup.
+3. Более сильная неотличимость объёма/тайминга и sender/recipient
    metadata.
 
 ## 11. Acceptance

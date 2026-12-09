@@ -3,12 +3,20 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "circuit/circuit_wire.h"
+#include "junq/circuit.h"
 #include "junq/envelope.h"
 #include "junq/pow.h"
 
 #define JUNQ_CLIENT_DEFAULT_TTL_MS 60000u
 #define JUNQ_CLIENT_DEFAULT_BATCH_MAX 8u
 #define JUNQ_CLIENT_MAX_BATCH_MIN 64u
+
+static void junq_client_wr16(uint8_t *out, uint16_t value)
+{
+    out[0] = (uint8_t)(value >> 8);
+    out[1] = (uint8_t)value;
+}
 
 typedef struct junq_client_queued {
     junq_node_id first_hop;
@@ -308,4 +316,346 @@ junq_status junq_client_tick(junq_client *client, uint64_t now_ms)
 const junq_client_stats *junq_client_stats_get(const junq_client *client)
 {
     return (client != NULL) ? &client->stats : NULL;
+}
+
+static junq_status junq_client_circuit_send_data(
+    junq_client *client, junq_circuit *circuit, const uint8_t *envelope,
+    size_t envelope_len)
+{
+    uint8_t plaintext[JUNQ_CELL_MAX_CIPHER];
+    uint8_t buf1[JUNQ_CELL_MAX_CIPHER];
+    uint8_t buf2[JUNQ_CELL_MAX_CIPHER];
+    uint8_t aad[JUNQ_CIRCUIT_DATA_COMMON];
+    size_t aad_len = 0u;
+    uint8_t nonce[JUNQ_NONCE_SIZE];
+    const uint8_t *inner = envelope;
+    size_t inner_len = envelope_len;
+    uint8_t *work = buf1;
+    junq_circuit_cell out_cell;
+    size_t n = circuit->policy.hop_count;
+    size_t idx;
+    junq_status status = JUNQ_OK;
+
+    if (n == 0u || n > JUNQ_CIRCUIT_MAX_HOPS) {
+        return JUNQ_ERR_INVALID;
+    }
+    for (idx = n; idx-- > 0u;) {
+        junq_circuit_data_header header;
+        size_t ttl = n - idx;
+        size_t plaintext_len = JUNQ_CIRCUIT_DATA_LAYER_COMMON + inner_len;
+        size_t cipher_len = plaintext_len + JUNQ_TAG_SIZE;
+
+        if (plaintext_len > sizeof(plaintext) ||
+            JUNQ_CIRCUIT_DATA_COMMON + cipher_len > circuit->policy.cell_size) {
+            status = JUNQ_ERR_LIMIT;
+            goto cleanup;
+        }
+        memset(plaintext, 0, plaintext_len);
+        if (idx + 1u < n) {
+            memcpy(plaintext, circuit->route.hops[idx + 1u].node_id.bytes,
+                   JUNQ_NODE_ID_SIZE);
+            plaintext[32] = (uint8_t)(ttl - 1u);
+        }
+        junq_client_wr16(plaintext + 33u, (uint16_t)inner_len);
+        memcpy(plaintext + JUNQ_CIRCUIT_DATA_LAYER_COMMON, inner, inner_len);
+
+        memset(&header, 0, sizeof(header));
+        memcpy(header.circuit_id, circuit->circuit_id,
+               JUNQ_CIRCUIT_ID_SIZE);
+        header.seq = circuit->next_seq + idx;
+        header.ttl = (uint8_t)ttl;
+        header.cell_size = circuit->policy.cell_size;
+        status = junq_circuit_data_header_encode(
+            &header, (uint16_t)cipher_len, aad, &aad_len);
+        if (status != JUNQ_OK) {
+            goto cleanup;
+        }
+        status = junq_circuit_data_nonce(circuit->circuit_id, header.seq,
+                                         nonce);
+        if (status != JUNQ_OK) {
+            goto cleanup;
+        }
+        status = junq_aead_seal(circuit->data_key[idx], nonce, aad, aad_len,
+                                plaintext, plaintext_len, work, &cipher_len);
+        if (status != JUNQ_OK) {
+            goto cleanup;
+        }
+        if (idx == 0u) {
+            status = junq_circuit_data_create(
+                &out_cell, circuit->policy.cell_size, &header, work,
+                cipher_len);
+            if (status != JUNQ_OK) {
+                goto cleanup;
+            }
+        } else {
+            inner = work;
+            inner_len = cipher_len;
+            work = (work == buf1) ? buf2 : buf1;
+        }
+    }
+    status = junq_transport_send(client->transport,
+                                 &circuit->route.hops[0].node_id,
+                                 JUNQ_CHANNEL_CIRCUIT, out_cell.bytes,
+                                 out_cell.len);
+    if (status == JUNQ_OK) {
+        circuit->next_seq += n;
+    }
+
+cleanup:
+    junq_secure_zero(plaintext, sizeof(plaintext));
+    junq_secure_zero(buf1, sizeof(buf1));
+    junq_secure_zero(buf2, sizeof(buf2));
+    junq_secure_zero(nonce, sizeof(nonce));
+    return status;
+}
+
+junq_status junq_circuit_open(junq_client *client,
+                             const junq_onion_route *route, uint64_t now_ms,
+                             junq_circuit *out_circuit)
+{
+    uint8_t kem_ct[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE];
+    uint8_t shared[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_KEY_SIZE];
+    uint8_t cell_id[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_CELL_ID_SIZE];
+    uint8_t setup_key[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_KEY_SIZE];
+    uint8_t setup_nonce[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_NONCE_SIZE];
+    uint8_t plaintext[JUNQ_CELL_MAX_CIPHER];
+    uint8_t cipher_buf[JUNQ_CELL_MAX_CIPHER];
+    uint8_t aad[JUNQ_CIRCUIT_SETUP_MAX_HEADER];
+    size_t aad_len = 0u;
+    junq_circuit_cell cell_a;
+    junq_circuit_cell cell_b;
+    junq_circuit_cell *inner_cell = NULL;
+    junq_circuit_cell *work = &cell_a;
+    junq_route_ticket ticket;
+    const junq_node_id *local_id;
+    uint8_t seed[JUNQ_BEACON_SEED_SIZE];
+    uint64_t epoch = 0u;
+    size_t ct_len;
+    size_t n;
+    size_t idx;
+    int fallback = 0;
+    junq_status status;
+
+    if (client == NULL || route == NULL || out_circuit == NULL ||
+        route->hop_count == 0u || route->hop_count > JUNQ_CIRCUIT_MAX_HOPS ||
+        route->hop_count != client->policy.hop_count) {
+        return JUNQ_ERR_INVALID;
+    }
+    status = junq_policy_validate(&client->policy);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    ct_len = junq_kem_ciphertext_size(client->policy.onion_kem);
+    if (ct_len == 0u) {
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+    for (idx = 0u; idx < route->hop_count; idx++) {
+        if (junq_node_id_is_zero(&route->hops[idx].node_id) ||
+            route->hops[idx].kem_pk_len !=
+                junq_kem_public_size(client->policy.onion_kem)) {
+            return JUNQ_ERR_INVALID;
+        }
+    }
+    local_id = junq_transport_local_id(client->transport);
+    if (local_id == NULL) {
+        return JUNQ_ERR_STATE;
+    }
+    status = junq_beacon_latest_seed(client->beacon, &epoch, seed, &fallback);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    (void)fallback;
+
+    memset(out_circuit, 0, sizeof(*out_circuit));
+    status = junq_random(out_circuit->circuit_id, JUNQ_CIRCUIT_ID_SIZE);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    out_circuit->route = *route;
+    out_circuit->policy = client->policy;
+    out_circuit->expires_ms = now_ms + JUNQ_CIRCUIT_DEFAULT_TTL_MS;
+    out_circuit->next_seq = 0u;
+
+    memset(&ticket, 0, sizeof(ticket));
+    memcpy(ticket.route_id, out_circuit->circuit_id, JUNQ_CIRCUIT_ID_SIZE);
+    ticket.epoch = epoch;
+    ticket.params_id = client->pow_params_id;
+    status = junq_pow_route_ticket(ticket.params_id, seed, ticket.route_id,
+                                   local_id->bytes, ticket.ticket);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+
+    n = route->hop_count;
+    for (idx = 0u; idx < n; idx++) {
+        status = junq_kem_encaps_alg(client->policy.onion_kem,
+                                     route->hops[idx].kem_pk, kem_ct[idx],
+                                     shared[idx]);
+        if (status != JUNQ_OK) {
+            goto cleanup;
+        }
+        status = junq_random(cell_id[idx], JUNQ_CELL_ID_SIZE);
+        if (status != JUNQ_OK) {
+            goto cleanup;
+        }
+        status = junq_circuit_derive_setup(cell_id[idx], kem_ct[idx], ct_len,
+                                           shared[idx], setup_key[idx],
+                                           setup_nonce[idx]);
+        if (status != JUNQ_OK) {
+            goto cleanup;
+        }
+        status = junq_circuit_derive_data_key(cell_id[idx], kem_ct[idx],
+                                              ct_len, shared[idx],
+                                              out_circuit->data_key[idx]);
+        if (status != JUNQ_OK) {
+            goto cleanup;
+        }
+    }
+
+    for (idx = n; idx-- > 0u;) {
+        junq_circuit_setup_header header;
+        size_t ttl = n - idx;
+        int with_ticket = (idx == 0u);
+        size_t base = 82u + ct_len;
+        size_t ticket_off = base + 2u;
+        size_t inner_off = ticket_off +
+                           (with_ticket ? JUNQ_CIRCUIT_TICKET_SIZE : 0u);
+        size_t inner_len = (inner_cell != NULL) ? inner_cell->len : 0u;
+        size_t plaintext_len = inner_off + inner_len;
+        size_t cipher_len = plaintext_len + JUNQ_TAG_SIZE;
+
+        if (plaintext_len > sizeof(plaintext) ||
+            junq_circuit_setup_header_size(client->policy.onion_kem) +
+                    cipher_len >
+                JUNQ_CIRCUIT_MAX_CELL) {
+            status = JUNQ_ERR_LIMIT;
+            goto cleanup;
+        }
+        memset(plaintext, 0, plaintext_len);
+        if (idx + 1u < n) {
+            memcpy(plaintext, route->hops[idx + 1u].node_id.bytes,
+                   JUNQ_NODE_ID_SIZE);
+            plaintext[32] = (uint8_t)(ttl - 1u);
+            plaintext[33] = with_ticket ? 1u : 0u;
+            memcpy(plaintext + 34u, local_id->bytes, JUNQ_NODE_ID_SIZE);
+            memcpy(plaintext + 66u, cell_id[idx + 1u], JUNQ_CELL_ID_SIZE);
+            memcpy(plaintext + 82u, kem_ct[idx + 1u], ct_len);
+        } else {
+            plaintext[33] = with_ticket ? 1u : 0u;
+            memcpy(plaintext + 34u, local_id->bytes, JUNQ_NODE_ID_SIZE);
+        }
+        junq_client_wr16(plaintext + base, (uint16_t)inner_len);
+        if (with_ticket) {
+            status = junq_route_ticket_encode(
+                &ticket, plaintext + ticket_off);
+            if (status != JUNQ_OK) {
+                goto cleanup;
+            }
+        }
+        if (inner_cell != NULL) {
+            memcpy(plaintext + inner_off, inner_cell->bytes, inner_len);
+        }
+
+        memset(&header, 0, sizeof(header));
+        header.kem_alg = client->policy.onion_kem;
+        memcpy(header.cell_id, cell_id[idx], JUNQ_CELL_ID_SIZE);
+        memcpy(header.circuit_id, out_circuit->circuit_id,
+               JUNQ_CIRCUIT_ID_SIZE);
+        header.ttl = (uint8_t)ttl;
+        header.cell_size = client->policy.cell_size;
+        memcpy(header.kem_ct, kem_ct[idx], ct_len);
+        status = junq_circuit_setup_header_encode(
+            &header, (uint16_t)cipher_len, aad, &aad_len);
+        if (status != JUNQ_OK) {
+            goto cleanup;
+        }
+        status = junq_aead_seal(setup_key[idx], setup_nonce[idx], aad,
+                                aad_len, plaintext, plaintext_len, cipher_buf,
+                                &cipher_len);
+        if (status != JUNQ_OK) {
+            goto cleanup;
+        }
+        status = junq_circuit_setup_create_raw(work, &header, cipher_buf,
+                                               cipher_len);
+        if (status != JUNQ_OK) {
+            goto cleanup;
+        }
+        inner_cell = work;
+        work = (work == &cell_a) ? &cell_b : &cell_a;
+    }
+
+    status = junq_transport_send(client->transport, &route->hops[0].node_id,
+                                 JUNQ_CHANNEL_CIRCUIT, inner_cell->bytes,
+                                 inner_cell->len);
+    if (status == JUNQ_OK) {
+        out_circuit->active = 1;
+    }
+
+cleanup:
+    junq_secure_zero(shared, sizeof(shared));
+    junq_secure_zero(setup_key, sizeof(setup_key));
+    junq_secure_zero(setup_nonce, sizeof(setup_nonce));
+    junq_secure_zero(plaintext, sizeof(plaintext));
+    junq_secure_zero(cipher_buf, sizeof(cipher_buf));
+    junq_secure_zero(cell_a.bytes, sizeof(cell_a.bytes));
+    junq_secure_zero(cell_b.bytes, sizeof(cell_b.bytes));
+    return status;
+}
+
+junq_status junq_circuit_send(junq_client *client, junq_circuit *circuit,
+                              const junq_identity *recipient,
+                              const uint8_t *message, size_t message_len,
+                              uint64_t now_ms)
+{
+    uint8_t envelope[JUNQ_ENVELOPE_MAX_SIZE];
+    size_t envelope_len = 0u;
+    uint64_t expires;
+    junq_status status;
+
+    if (client == NULL || circuit == NULL || recipient == NULL ||
+        !circuit->active || now_ms > circuit->expires_ms ||
+        !junq_identity_is_complete(recipient) ||
+        (message == NULL && message_len != 0u) ||
+        message_len > junq_policy_max_message(&circuit->policy)) {
+        return JUNQ_ERR_INVALID;
+    }
+    expires = (client->ttl_ms > UINT64_MAX - now_ms)
+                  ? 0u
+                  : now_ms + client->ttl_ms;
+    status = junq_envelope_seal(&client->identity, recipient, &circuit->policy,
+                                JUNQ_ENVELOPE_DATA, 0u, message, message_len,
+                                now_ms, expires, NULL, envelope,
+                                sizeof(envelope), &envelope_len);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    return junq_client_circuit_send_data(client, circuit, envelope,
+                                         envelope_len);
+}
+
+junq_status junq_circuit_send_cover(junq_client *client,
+                                    junq_circuit *circuit, uint64_t now_ms)
+{
+    uint8_t envelope[JUNQ_ENVELOPE_MAX_SIZE];
+    size_t envelope_len;
+    junq_status status;
+
+    if (client == NULL || circuit == NULL || !circuit->active ||
+        now_ms > circuit->expires_ms) {
+        return JUNQ_ERR_INVALID;
+    }
+    envelope_len = junq_policy_envelope_size(&circuit->policy);
+    if (envelope_len == 0u || envelope_len > sizeof(envelope)) {
+        return JUNQ_ERR_LIMIT;
+    }
+    status = junq_random(envelope, envelope_len);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    envelope[0] = JUNQ_ENVELOPE_VERSION;
+    envelope[1] = (uint8_t)circuit->policy.e2e_kem;
+    envelope[2] = (uint8_t)circuit->policy.e2e_sig;
+    envelope[3] = (uint8_t)JUNQ_ENVELOPE_COVER;
+    return junq_client_circuit_send_data(client, circuit, envelope,
+                                         envelope_len);
 }

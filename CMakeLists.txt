@@ -33,6 +33,7 @@ add_library(junq_core STATIC
     src/beacon/pow.c
     src/service/service.c
     src/client/client.c
+    src/circuit/circuit_wire.c
     src/cover/cover.c
     src/net/node_id.c
     src/net/roles.c

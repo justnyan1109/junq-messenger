@@ -4,6 +4,7 @@
 #include "junq/beacon.h"
 #include "junq/buf.h"
 #include "junq/cell.h"
+#include "junq/circuit.h"
 #include "junq/client.h"
 #include "junq/clock.h"
 #include "junq/config.h"

@@ -1,4 +1,5 @@
 #include "junq/beacon.h"
+#include "junq/circuit.h"
 #include "junq/client.h"
 #include "junq/cover.h"
 #include "junq/envelope.h"
@@ -144,6 +145,7 @@ int main(void)
     junq_client *compact_client = NULL;
     junq_cover *cover = NULL;
     junq_client *batch_client = NULL;
+    junq_circuit circuit;
     junq_identity identities[NODE_COUNT];
     junq_identity recipient;
     junq_manual_clock manual;
@@ -521,6 +523,45 @@ int main(void)
                 JUNQ_TEST_CHECK_EQ(bstats->sent, 3u);
                 JUNQ_TEST_CHECK_EQ(bstats->cover_sent, 1u);
             }
+        }
+    }
+
+    /* Stateful circuit: setup once, then data/cover without per-cell KEM/PoW. */
+    {
+        const junq_service_stats *r3 = junq_service_stats_get(services[IDX_R3]);
+        uint64_t cover_before = (r3 != NULL) ? r3->cover_drops : 0u;
+
+        memset(&circuit, 0, sizeof(circuit));
+        JUNQ_TEST_CHECK_EQ(junq_circuit_open(client, &route, 3200u, &circuit),
+                           JUNQ_OK);
+        pump_rounds(&seed, 3200u, 50u);
+        JUNQ_TEST_CHECK_EQ(junq_circuit_send(
+                               client, &circuit, &recipient,
+                               (const uint8_t *)batch_message,
+                               sizeof(batch_message) - 1u, 3200u),
+                           JUNQ_OK);
+        pump_until(&seed, 3200u, &recipient_ctx.count, 7u, 200u);
+        JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 7u);
+        JUNQ_TEST_CHECK_EQ(recipient_ctx.last_status, JUNQ_OK);
+
+        JUNQ_TEST_CHECK_EQ(junq_circuit_send_cover(client, &circuit, 3200u),
+                           JUNQ_OK);
+        pump_rounds(&seed, 3200u, 50u);
+        JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 7u);
+        JUNQ_TEST_CHECK(r3 != NULL && r3->cover_drops > cover_before);
+
+        {
+            const junq_service_stats *r1 =
+                junq_service_stats_get(services[IDX_R1]);
+            const junq_service_stats *r2 =
+                junq_service_stats_get(services[IDX_R2]);
+
+            JUNQ_TEST_CHECK(r1 != NULL && r1->circuit_setups >= 1u);
+            JUNQ_TEST_CHECK(r2 != NULL && r2->circuit_setups >= 1u);
+            JUNQ_TEST_CHECK(r3 != NULL && r3->circuit_setups >= 1u);
+            JUNQ_TEST_CHECK(r1 != NULL && r1->circuit_cells >= 1u);
+            JUNQ_TEST_CHECK(r2 != NULL && r2->circuit_cells >= 1u);
+            JUNQ_TEST_CHECK(r3 != NULL && r3->circuit_cells >= 1u);
         }
     }
 

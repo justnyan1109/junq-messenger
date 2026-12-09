@@ -28,6 +28,9 @@ typedef struct junq_service_stats {
     uint64_t forwarded;
     uint64_t delivered;
     uint64_t cover_drops;
+    uint64_t circuit_setups;
+    uint64_t circuit_cells;
+    uint64_t circuit_drops;
 } junq_service_stats;
 
 /*

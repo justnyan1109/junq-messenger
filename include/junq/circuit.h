@@ -1,0 +1,52 @@
+#ifndef JUNQ_CIRCUIT_H
+#define JUNQ_CIRCUIT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "junq/client.h"
+#include "junq/identity.h"
+#include "junq/onion.h"
+#include "junq/policy.h"
+#include "junq/status.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define JUNQ_CIRCUIT_MAX_HOPS JUNQ_ONION_MAX_HOPS
+#define JUNQ_CIRCUIT_DEFAULT_TTL_MS 60000u
+
+typedef struct junq_circuit {
+    uint8_t circuit_id[16];
+    junq_onion_route route;
+    junq_policy policy;
+    uint8_t data_key[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_KEY_SIZE];
+    uint64_t expires_ms;
+    uint64_t next_seq;
+    int active;
+} junq_circuit;
+
+/*
+ * Builds and sends a circuit setup through route->hops. The entry layer
+ * carries one Argon2id route ticket; subsequent data/cover cells carry only
+ * circuit_id + seq. There is no setup ACK in v0; pump the transport before
+ * sending data (setup is forwarded hop by hop).
+ */
+junq_status junq_circuit_open(junq_client *client,
+                             const junq_onion_route *route, uint64_t now_ms,
+                             junq_circuit *out_circuit);
+
+junq_status junq_circuit_send(junq_client *client, junq_circuit *circuit,
+                              const junq_identity *recipient,
+                              const uint8_t *message, size_t message_len,
+                              uint64_t now_ms);
+
+junq_status junq_circuit_send_cover(junq_client *client,
+                                    junq_circuit *circuit, uint64_t now_ms);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* JUNQ_CIRCUIT_H */

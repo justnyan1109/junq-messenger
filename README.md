@@ -63,6 +63,9 @@ jnet даёт:
   финальный узел дропает, метрика `cover_drops`;
 - batching: real cells в bounded queue, отправка пачкой по interval и
   добивка cover до `batch_min`;
+- stateful circuit: setup через 3 relay, один Argon2id, затем data/cover
+  по `circuit_id` без per-cell KEM/PoW; cover на circuit неотличим от DATA
+  на relay;
 - cover/data наблюдения смешиваются в entropy pool seed-генератора через
   секретное сэмплирование (по умолчанию ~1/8), control — полностью;
 - 17 тестов, `ctest` зелёный; A—B—C на jnet loopback TCP.
@@ -151,8 +154,12 @@ ctest --test-dir build --output-on-failure
   финальный, а `cipher_len` выдаёт глубину.
 - Нет circuit handshake и per-route circuit; jnet-линки постоянные, но
   onion-ячейки идут датаграммами.
-- Cover первого уровня есть и целится в глобального наблюдателя, а не в
-  relay: входной relay может отличить cover по отсутствию тикета.
+- Stateless cover не платит Argon2id, поэтому входной relay может отличить
+  его по отсутствию тикета; circuit cover идёт как обычная data-ячейка и
+  этого недостатка не имеет.
+- Circuit setup пока без ACK/retry и без подписанного admission token;
+  прямой setup в поздний relay может обойти оплату входного relay.
+- Circuit живёт 60 s; закрытия/переигровки circuit пока нет.
 - При `cover_enabled` batching держит `batch_max <= batch_min`, чтобы за
   tick уходило ровно `batch_min` ячеек без всплесков от real-трафика.
 - Публичный cover-шум смешивается в entropy pool beacon'а, но security

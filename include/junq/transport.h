@@ -25,6 +25,7 @@ extern "C" {
 /* Channel ids used by the junq data plane. */
 #define JUNQ_CHANNEL_CELL 0x0001u
 #define JUNQ_CHANNEL_CONTROL 0x0002u
+#define JUNQ_CHANNEL_CIRCUIT 0x0003u
 
 /*
  * Receives one datagram. data is borrowed and valid only for the duration of
