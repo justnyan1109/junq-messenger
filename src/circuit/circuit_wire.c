@@ -397,6 +397,38 @@ junq_status junq_circuit_derive_data_key(
                            sizeof(info) - 1u, key);
 }
 
+junq_status junq_circuit_ready_encode(
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint8_t status,
+    uint8_t out[JUNQ_CIRCUIT_READY_SIZE])
+{
+    if (circuit_id == NULL || out == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    out[0] = 'J';
+    out[1] = 'C';
+    out[2] = 'A';
+    out[3] = '1';
+    out[4] = JUNQ_CIRCUIT_VERSION;
+    out[5] = status;
+    memcpy(out + 6u, circuit_id, JUNQ_CIRCUIT_ID_SIZE);
+    return JUNQ_OK;
+}
+
+junq_status junq_circuit_ready_decode(
+    const uint8_t *data, size_t len,
+    uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint8_t *status)
+{
+    if (data == NULL || circuit_id == NULL || status == NULL ||
+        len != JUNQ_CIRCUIT_READY_SIZE ||
+        data[0] != 'J' || data[1] != 'C' || data[2] != 'A' ||
+        data[3] != '1' || data[4] != JUNQ_CIRCUIT_VERSION) {
+        return JUNQ_ERR_INVALID;
+    }
+    *status = data[5];
+    memcpy(circuit_id, data + 6u, JUNQ_CIRCUIT_ID_SIZE);
+    return JUNQ_OK;
+}
+
 junq_status junq_circuit_data_nonce(
     const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t seq,
     uint8_t nonce[JUNQ_NONCE_SIZE])

@@ -15,6 +15,7 @@ extern "C" {
 #endif
 
 #define JUNQ_CIRCUIT_MAX_HOPS JUNQ_ONION_MAX_HOPS
+#define JUNQ_CIRCUIT_ID_SIZE 16u
 #define JUNQ_CIRCUIT_DEFAULT_TTL_MS 60000u
 
 typedef struct junq_circuit {
@@ -25,13 +26,15 @@ typedef struct junq_circuit {
     uint64_t expires_ms;
     uint64_t next_seq;
     int active;
+    int ready;
 } junq_circuit;
 
 /*
  * Builds and sends a circuit setup through route->hops. The entry layer
  * carries one Argon2id route ticket; subsequent data/cover cells carry only
- * circuit_id + seq. There is no setup ACK in v0; pump the transport before
- * sending data (setup is forwarded hop by hop).
+ * circuit_id + seq. The final relay sends CIRCUIT_READY to the client; a
+ * service with on_circuit_ready must mark the circuit ready. There is no
+ * automatic retry: if no ready arrives, call open again with a new timeout.
  */
 junq_status junq_circuit_open(junq_client *client,
                              const junq_onion_route *route, uint64_t now_ms,
@@ -44,6 +47,13 @@ junq_status junq_circuit_send(junq_client *client, junq_circuit *circuit,
 
 junq_status junq_circuit_send_cover(junq_client *client,
                                     junq_circuit *circuit, uint64_t now_ms);
+
+/* Best-effort circuit teardown; relays drop their state hop by hop. */
+junq_status junq_circuit_close(junq_client *client, junq_circuit *circuit,
+                               uint64_t now_ms);
+
+/* 1 after the final relay's CIRCUIT_READY has been observed. */
+int junq_circuit_is_ready(const junq_circuit *circuit);
 
 #ifdef __cplusplus
 }

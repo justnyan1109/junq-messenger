@@ -319,8 +319,8 @@ const junq_client_stats *junq_client_stats_get(const junq_client *client)
 }
 
 static junq_status junq_client_circuit_send_data(
-    junq_client *client, junq_circuit *circuit, const uint8_t *envelope,
-    size_t envelope_len)
+    junq_client *client, junq_circuit *circuit, uint16_t flags,
+    const uint8_t *envelope, size_t envelope_len)
 {
     uint8_t plaintext[JUNQ_CELL_MAX_CIPHER];
     uint8_t buf1[JUNQ_CELL_MAX_CIPHER];
@@ -357,9 +357,13 @@ static junq_status junq_client_circuit_send_data(
             plaintext[32] = (uint8_t)(ttl - 1u);
         }
         junq_client_wr16(plaintext + 33u, (uint16_t)inner_len);
-        memcpy(plaintext + JUNQ_CIRCUIT_DATA_LAYER_COMMON, inner, inner_len);
+        if (inner_len != 0u) {
+            memcpy(plaintext + JUNQ_CIRCUIT_DATA_LAYER_COMMON, inner,
+                   inner_len);
+        }
 
         memset(&header, 0, sizeof(header));
+        header.flags = flags;
         memcpy(header.circuit_id, circuit->circuit_id,
                JUNQ_CIRCUIT_ID_SIZE);
         header.seq = circuit->next_seq + idx;
@@ -613,7 +617,8 @@ junq_status junq_circuit_send(junq_client *client, junq_circuit *circuit,
     junq_status status;
 
     if (client == NULL || circuit == NULL || recipient == NULL ||
-        !circuit->active || now_ms > circuit->expires_ms ||
+        !circuit->active || !circuit->ready ||
+        now_ms > circuit->expires_ms ||
         !junq_identity_is_complete(recipient) ||
         (message == NULL && message_len != 0u) ||
         message_len > junq_policy_max_message(&circuit->policy)) {
@@ -629,7 +634,7 @@ junq_status junq_circuit_send(junq_client *client, junq_circuit *circuit,
     if (status != JUNQ_OK) {
         return status;
     }
-    return junq_client_circuit_send_data(client, circuit, envelope,
+    return junq_client_circuit_send_data(client, circuit, 0u, envelope,
                                          envelope_len);
 }
 
@@ -641,7 +646,7 @@ junq_status junq_circuit_send_cover(junq_client *client,
     junq_status status;
 
     if (client == NULL || circuit == NULL || !circuit->active ||
-        now_ms > circuit->expires_ms) {
+        !circuit->ready || now_ms > circuit->expires_ms) {
         return JUNQ_ERR_INVALID;
     }
     envelope_len = junq_policy_envelope_size(&circuit->policy);
@@ -656,6 +661,28 @@ junq_status junq_circuit_send_cover(junq_client *client,
     envelope[1] = (uint8_t)circuit->policy.e2e_kem;
     envelope[2] = (uint8_t)circuit->policy.e2e_sig;
     envelope[3] = (uint8_t)JUNQ_ENVELOPE_COVER;
-    return junq_client_circuit_send_data(client, circuit, envelope,
+    return junq_client_circuit_send_data(client, circuit, 0u, envelope,
                                          envelope_len);
+}
+
+junq_status junq_circuit_close(junq_client *client, junq_circuit *circuit,
+                               uint64_t now_ms)
+{
+    junq_status status;
+
+    if (client == NULL || circuit == NULL || !circuit->active ||
+        !circuit->ready || now_ms > circuit->expires_ms) {
+        return JUNQ_ERR_INVALID;
+    }
+    status = junq_client_circuit_send_data(client, circuit, 1u, NULL, 0u);
+    if (status == JUNQ_OK) {
+        circuit->active = 0;
+        circuit->ready = 0;
+    }
+    return status;
+}
+
+int junq_circuit_is_ready(const junq_circuit *circuit)
+{
+    return (circuit != NULL) ? circuit->ready : 0;
 }

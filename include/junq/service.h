@@ -30,6 +30,7 @@ typedef struct junq_service_stats {
     uint64_t cover_drops;
     uint64_t circuit_setups;
     uint64_t circuit_cells;
+    uint64_t circuit_closes;
     uint64_t circuit_drops;
 } junq_service_stats;
 
@@ -42,6 +43,10 @@ typedef void (*junq_service_envelope_fn)(void *ctx,
                                          const junq_node_id *prev_hop,
                                          const uint8_t *envelope, size_t len,
                                          uint64_t now_ms);
+
+typedef void (*junq_service_circuit_ready_fn)(
+    void *ctx, const junq_node_id *src,
+    const uint8_t circuit_id[16], uint8_t status);
 
 typedef struct junq_service_config {
     const junq_identity *identity; /* borrowed, copied */
@@ -58,6 +63,7 @@ typedef struct junq_service_config {
     uint32_t allowed_onion_kems;
     junq_clock clock;              /* zero-initialized => system clock */
     junq_service_envelope_fn on_envelope;
+    junq_service_circuit_ready_fn on_circuit_ready;
     void *ctx;
 } junq_service_config;
 

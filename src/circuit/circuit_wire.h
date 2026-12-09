@@ -19,6 +19,8 @@
 #define JUNQ_CIRCUIT_SETUP_LAYER_COMMON 84u
 #define JUNQ_CIRCUIT_DATA_LAYER_COMMON 35u
 #define JUNQ_CIRCUIT_TICKET_SIZE JUNQ_ROUTE_TICKET_SIZE
+#define JUNQ_CIRCUIT_READY_SIZE 22u
+#define JUNQ_CIRCUIT_DATA_FLAG_CLOSE 1u
 
 #define JUNQ_CIRCUIT_SETUP_MAGIC0 'J'
 #define JUNQ_CIRCUIT_SETUP_MAGIC1 'C'
@@ -97,5 +99,12 @@ junq_status junq_circuit_derive_data_key(
 junq_status junq_circuit_data_nonce(
     const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t seq,
     uint8_t nonce[JUNQ_NONCE_SIZE]);
+
+junq_status junq_circuit_ready_encode(
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint8_t status,
+    uint8_t out[JUNQ_CIRCUIT_READY_SIZE]);
+junq_status junq_circuit_ready_decode(
+    const uint8_t *data, size_t len,
+    uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint8_t *status);
 
 #endif /* JUNQ_CIRCUIT_WIRE_H */

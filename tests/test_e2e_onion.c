@@ -26,6 +26,28 @@ typedef struct seed_net {
     size_t self;
 } seed_net;
 
+typedef struct circuit_ready_ctx {
+    junq_circuit *circuit;
+    junq_node_id final_hop;
+    int ready;
+} circuit_ready_ctx;
+
+static void on_circuit_ready(void *ctx, const junq_node_id *src,
+                             const uint8_t circuit_id[16], uint8_t status)
+{
+    circuit_ready_ctx *ready = (circuit_ready_ctx *)ctx;
+
+    if (ready == NULL || ready->circuit == NULL || src == NULL ||
+        status != 1u ||
+        !junq_node_id_equal(src, &ready->final_hop) ||
+        memcmp(circuit_id, ready->circuit->circuit_id,
+               JUNQ_CIRCUIT_ID_SIZE) != 0) {
+        return;
+    }
+    ready->circuit->ready = 1;
+    ready->ready = 1;
+}
+
 typedef struct recipient_ctx_t {
     junq_identity recipient;
     junq_identity sender;
@@ -146,6 +168,7 @@ int main(void)
     junq_cover *cover = NULL;
     junq_client *batch_client = NULL;
     junq_circuit circuit;
+    circuit_ready_ctx circuit_ready;
     junq_identity identities[NODE_COUNT];
     junq_identity recipient;
     junq_manual_clock manual;
@@ -177,6 +200,9 @@ int main(void)
     memset(&seed, 0, sizeof(seed));
     memset(&recipient_ctx, 0, sizeof(recipient_ctx));
     memset(&route, 0, sizeof(route));
+    memset(&circuit, 0, sizeof(circuit));
+    memset(&circuit_ready, 0, sizeof(circuit_ready));
+    circuit_ready.circuit = &circuit;
 
     JUNQ_TEST_CHECK_EQ(junq_crypto_init(), JUNQ_OK);
     net = junq_loopback_net_new(8u);
@@ -219,6 +245,7 @@ int main(void)
     JUNQ_TEST_CHECK_EQ(junq_identity_generate(&recipient), JUNQ_OK);
     recipient_ctx.recipient = recipient;
     recipient_ctx.sender = identities[IDX_A];
+    circuit_ready.final_hop = ids[IDX_R3];
 
     for (i = 0u; i < NODE_COUNT; i++) {
         junq_service_config service_config;
@@ -235,6 +262,9 @@ int main(void)
         if (i == IDX_R3) {
             service_config.on_envelope = on_recipient;
             service_config.ctx = &recipient_ctx;
+        } else if (i == IDX_A) {
+            service_config.on_circuit_ready = on_circuit_ready;
+            service_config.ctx = &circuit_ready;
         }
         services[i] = junq_service_new(&service_config);
         JUNQ_TEST_CHECK(services[i] != NULL);
@@ -531,10 +561,11 @@ int main(void)
         const junq_service_stats *r3 = junq_service_stats_get(services[IDX_R3]);
         uint64_t cover_before = (r3 != NULL) ? r3->cover_drops : 0u;
 
-        memset(&circuit, 0, sizeof(circuit));
         JUNQ_TEST_CHECK_EQ(junq_circuit_open(client, &route, 3200u, &circuit),
                            JUNQ_OK);
         pump_rounds(&seed, 3200u, 50u);
+        JUNQ_TEST_CHECK_EQ(junq_circuit_is_ready(&circuit), 1);
+        JUNQ_TEST_CHECK_EQ(circuit_ready.ready, 1);
         JUNQ_TEST_CHECK_EQ(junq_circuit_send(
                                client, &circuit, &recipient,
                                (const uint8_t *)batch_message,
@@ -562,6 +593,25 @@ int main(void)
             JUNQ_TEST_CHECK(r1 != NULL && r1->circuit_cells >= 1u);
             JUNQ_TEST_CHECK(r2 != NULL && r2->circuit_cells >= 1u);
             JUNQ_TEST_CHECK(r3 != NULL && r3->circuit_cells >= 1u);
+        }
+
+        JUNQ_TEST_CHECK_EQ(junq_circuit_close(client, &circuit, 3200u),
+                           JUNQ_OK);
+        pump_rounds(&seed, 3200u, 50u);
+        JUNQ_TEST_CHECK_EQ(junq_circuit_send(
+                               client, &circuit, &recipient,
+                               (const uint8_t *)batch_message,
+                               sizeof(batch_message) - 1u, 3200u),
+                           JUNQ_ERR_INVALID);
+        {
+            const junq_service_stats *r1 =
+                junq_service_stats_get(services[IDX_R1]);
+            const junq_service_stats *r2 =
+                junq_service_stats_get(services[IDX_R2]);
+
+            JUNQ_TEST_CHECK(r1 != NULL && r1->circuit_closes >= 1u);
+            JUNQ_TEST_CHECK(r2 != NULL && r2->circuit_closes >= 1u);
+            JUNQ_TEST_CHECK(r3 != NULL && r3->circuit_closes >= 1u);
         }
     }
 
