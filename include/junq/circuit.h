@@ -49,6 +49,7 @@ typedef struct junq_circuit {
     uint32_t key_generation;
     int active;
     int ready;
+    int auto_reopen;
 } junq_circuit;
 
 /*
@@ -88,9 +89,18 @@ junq_status junq_circuit_rekey(junq_client *client, junq_circuit *circuit,
  * Drives timed rotation and rekey retry. When no rekey is pending, starts one
  * once next_rekey_ms is reached. While pending, resends the same cells until
  * the ACK is applied or the retry budget is exhausted (old keys stay active).
+ * With auto_reopen set, a failed rekey or an expired circuit is replaced by a
+ * fresh setup on the same route, which pays one new route ticket.
  */
 junq_status junq_circuit_tick(junq_client *client, junq_circuit *circuit,
                               uint64_t now_ms);
+
+/*
+ * Enables replacement of a failed/expired circuit through junq_circuit_open
+ * on the same route. Disabled by default; the caller must pump the transport
+ * and wait for the new CIRCUIT_READY before sending.
+ */
+void junq_circuit_set_auto_reopen(junq_circuit *circuit, int enabled);
 
 /*
  * Applies a rekey ACK payload (circuit_id + generation) received as a control

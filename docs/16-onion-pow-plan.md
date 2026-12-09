@@ -610,8 +610,10 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 - circuit живёт 60 s; close есть. Rekey вращает только ключи, не
   `circuit_id` и не срок; ACK приходит от каждого hop через свой return
   onion, поэтому переключение не зависит от порядка доставки. Потеря
-  ACK лечится retry; после исчерпания retry клиент остаётся на старых
-  ключах до grace-окна и затем должен открыть новый circuit;
+  ACK лечится retry; при `junq_circuit_set_auto_reopen(1)` исчерпание
+  retry или истечение срока автоматически открывает новый circuit на том
+  же route (платит один новый ticket); без этого клиент остаётся на
+  старых ключах до grace-окна;
 - circuit cover неотличим от DATA на relay, но глобальный наблюдатель всё
   ещё видит объём/тайминг.
 
@@ -619,9 +621,9 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 
 1. Более сильная неотличимость объёма/тайминга и sender/recipient
    metadata.
-2. Автоматическое переоткрытие circuit при исчерпании rekey retry.
-3. CI-прогон fuzz-целей (`fuzz_config`, `fuzz_cell`, `fuzz_envelope`,
-   `fuzz_descriptor`, `fuzz_circuit`, `fuzz_trust`, `fuzz_onion`).
+2. CI-прогон fuzz-целей и corpus.
+3. Метрики/backoff для auto-reopen (сейчас каждый reopen платит ticket
+   сразу).
 
 ## 11. Acceptance
 

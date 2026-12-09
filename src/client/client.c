@@ -625,14 +625,41 @@ fail:
     return status;
 }
 
+static junq_status junq_client_circuit_reopen(junq_client *client,
+                                              junq_circuit *circuit,
+                                              uint64_t now_ms)
+{
+    junq_circuit backup = *circuit;
+    junq_onion_route route = circuit->route;
+    int auto_reopen = circuit->auto_reopen;
+    junq_status status;
+
+    status = junq_circuit_open(client, &route, now_ms, circuit);
+    if (status != JUNQ_OK) {
+        *circuit = backup;
+        junq_secure_zero(&backup, sizeof(backup));
+        return status;
+    }
+    junq_secure_zero(&backup, sizeof(backup));
+    circuit->auto_reopen = auto_reopen;
+    return JUNQ_OK;
+}
+
 junq_status junq_circuit_tick(junq_client *client, junq_circuit *circuit,
                               uint64_t now_ms)
 {
     size_t idx;
     junq_status status;
 
-    if (client == NULL || circuit == NULL || !circuit->active ||
-        !circuit->ready || now_ms > circuit->expires_ms) {
+    if (client == NULL || circuit == NULL || !circuit->active) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (now_ms > circuit->expires_ms) {
+        return circuit->auto_reopen
+                   ? junq_client_circuit_reopen(client, circuit, now_ms)
+                   : JUNQ_ERR_INVALID;
+    }
+    if (!circuit->ready) {
         return JUNQ_ERR_INVALID;
     }
     if (circuit->rekey.pending) {
@@ -641,6 +668,9 @@ junq_status junq_circuit_tick(junq_client *client, junq_circuit *circuit,
         }
         if (circuit->rekey.retries >= JUNQ_CIRCUIT_REKEY_MAX_RETRIES) {
             junq_secure_zero(&circuit->rekey, sizeof(circuit->rekey));
+            if (circuit->auto_reopen) {
+                return junq_client_circuit_reopen(client, circuit, now_ms);
+            }
             circuit->next_rekey_ms =
                 now_ms + JUNQ_CIRCUIT_REKEY_INTERVAL_MS;
             return JUNQ_ERR_TIMEOUT;
@@ -656,9 +686,24 @@ junq_status junq_circuit_tick(junq_client *client, junq_circuit *circuit,
         return JUNQ_OK;
     }
     if (now_ms >= circuit->next_rekey_ms) {
-        return junq_circuit_rekey(client, circuit, now_ms);
+        status = junq_circuit_rekey(client, circuit, now_ms);
+        if (status != JUNQ_OK) {
+            if (circuit->auto_reopen) {
+                return junq_client_circuit_reopen(client, circuit, now_ms);
+            }
+            circuit->next_rekey_ms =
+                now_ms + JUNQ_CIRCUIT_REKEY_INTERVAL_MS;
+        }
+        return status;
     }
     return JUNQ_OK;
+}
+
+void junq_circuit_set_auto_reopen(junq_circuit *circuit, int enabled)
+{
+    if (circuit != NULL) {
+        circuit->auto_reopen = (enabled != 0) ? 1 : 0;
+    }
 }
 
 junq_status junq_circuit_on_rekey_ack(junq_circuit *circuit,

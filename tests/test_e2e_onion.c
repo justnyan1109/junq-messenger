@@ -854,13 +854,50 @@ int main(void)
             JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 10u);
         }
 
-        JUNQ_TEST_CHECK_EQ(junq_circuit_close(client, &circuit, 34600u),
+        /* Without auto_reopen, retry exhaustion is reported as a timeout. */
+        {
+            JUNQ_TEST_CHECK_EQ(junq_circuit_rekey(client, &circuit, 34550u),
+                               JUNQ_OK);
+            circuit.rekey.retries = JUNQ_CIRCUIT_REKEY_MAX_RETRIES;
+            circuit.rekey.deadline_ms = 34550u;
+            JUNQ_TEST_CHECK_EQ(junq_circuit_tick(client, &circuit, 34550u),
+                               JUNQ_ERR_TIMEOUT);
+            JUNQ_TEST_CHECK_EQ(circuit.rekey.pending, 0);
+        }
+
+        /*
+         * Auto-reopen: a rekey that exhausted retries replaces the circuit
+         * on the same route and pays one new ticket.
+         */
+        {
+            JUNQ_TEST_CHECK_EQ(junq_circuit_rekey(client, &circuit, 34600u),
+                               JUNQ_OK);
+            junq_circuit_set_auto_reopen(&circuit, 1);
+            circuit.rekey.retries = JUNQ_CIRCUIT_REKEY_MAX_RETRIES;
+            circuit.rekey.deadline_ms = 34600u;
+            JUNQ_TEST_CHECK_EQ(junq_circuit_tick(client, &circuit, 34600u),
+                               JUNQ_OK);
+            JUNQ_TEST_CHECK_EQ(circuit.rekey.pending, 0);
+            JUNQ_TEST_CHECK_EQ(circuit.ready, 0);
+            JUNQ_TEST_CHECK_EQ(circuit.key_generation, 0u);
+            pump_rounds(&seed, 34600u, 50u);
+            JUNQ_TEST_CHECK_EQ(circuit.ready, 1);
+            JUNQ_TEST_CHECK_EQ(junq_circuit_send(
+                                   client, &circuit, &recipient,
+                                   (const uint8_t *)batch_message,
+                                   sizeof(batch_message) - 1u, 34600u),
+                               JUNQ_OK);
+            pump_until(&seed, 34600u, &recipient_ctx.count, 11u, 200u);
+            JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 11u);
+        }
+
+        JUNQ_TEST_CHECK_EQ(junq_circuit_close(client, &circuit, 34700u),
                            JUNQ_OK);
-        pump_rounds(&seed, 34600u, 50u);
+        pump_rounds(&seed, 34700u, 50u);
         JUNQ_TEST_CHECK_EQ(junq_circuit_send(
                                client, &circuit, &recipient,
                                (const uint8_t *)batch_message,
-                               sizeof(batch_message) - 1u, 34600u),
+                               sizeof(batch_message) - 1u, 34700u),
                            JUNQ_ERR_INVALID);
         {
             const junq_service_stats *r1 =
