@@ -35,7 +35,21 @@ typedef struct junq_service_stats {
     uint64_t circuit_drops;
     uint64_t circuit_rekeys;
     uint64_t descriptors;
+    uint64_t trust_pins;
+    uint64_t trust_penalties;
+    uint64_t trust_revocations;
 } junq_service_stats;
+
+#define JUNQ_SERVICE_TRUST_MAX_SCORE 1000u
+#define JUNQ_SERVICE_MAX_REPUTATIONS 64u
+
+typedef struct junq_service_reputation {
+    junq_node_id node_id;
+    uint32_t score;
+    uint64_t updated_ms;
+    uint64_t expires_ms; /* 0 = static policy entry, never expires */
+    int pinned;          /* learned at runtime (TOFU), not from config */
+} junq_service_reputation;
 
 /*
  * Called on the final hop with the fixed envelope. The service does not
@@ -94,6 +108,17 @@ typedef struct junq_service_config {
     const junq_service_peer_policy *peer_policies;
     size_t peer_policy_count;
     int require_peer_policy;
+    /*
+     * Dynamic trust. Direct relay descriptors from unknown nodes are pinned
+     * (TOFU) when tofu_trust is set and no peer policy matched. Scores start
+     * at trust_initial_score; below trust_min_score the node is rejected and
+     * runtime pins are revoked. Zero fields use the defaults (1/3/10 min).
+     */
+    int tofu_trust;
+    uint32_t trust_min_score;
+    uint32_t trust_initial_score;
+    uint32_t trust_penalty;
+    uint64_t trust_pin_ttl_ms;
     junq_clock clock;              /* zero-initialized => system clock */
     junq_service_envelope_fn on_envelope;
     junq_service_circuit_ready_fn on_circuit_ready;
@@ -136,6 +161,11 @@ junq_status junq_service_descriptor_get_ex(
 junq_status junq_service_forward_descriptors(junq_service *service,
                                              const junq_node_id *dst,
                                              uint64_t now_ms);
+
+/* Returns the current dynamic trust score for a peer, if any. */
+junq_status junq_service_reputation_get(
+    const junq_service *service, const junq_node_id *node_id,
+    uint64_t now_ms, junq_service_reputation *out);
 
 #ifdef __cplusplus
 }

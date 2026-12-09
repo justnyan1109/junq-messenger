@@ -14,6 +14,9 @@
 #define JUNQ_SERVICE_CIRCUIT_TTL_MS 60000u
 #define JUNQ_SERVICE_CIRCUIT_REKEY_GRACE_MS 30000u
 #define JUNQ_SERVICE_DESCRIPTOR_TTL_MS 600000u
+#define JUNQ_SERVICE_TRUST_INITIAL_DEFAULT 1u
+#define JUNQ_SERVICE_TRUST_PENALTY_DEFAULT 3u
+#define JUNQ_SERVICE_TRUST_PIN_TTL_MS 600000u
 
 typedef struct junq_service_circuit {
     uint8_t id[JUNQ_CIRCUIT_ID_SIZE];
@@ -49,6 +52,15 @@ typedef struct junq_service_admission {
     int used;
 } junq_service_admission;
 
+typedef struct junq_service_reputation_entry {
+    junq_node_id node_id;
+    uint32_t score;
+    uint64_t updated_ms;
+    uint64_t expires_ms;
+    int pinned;
+    int used;
+} junq_service_reputation_entry;
+
 struct junq_service {
     junq_identity identity;
     junq_transport *transport;
@@ -63,6 +75,13 @@ struct junq_service {
     junq_service_peer_policy peer_policies[JUNQ_SERVICE_MAX_PEER_POLICIES];
     size_t peer_policy_count;
     int require_peer_policy;
+    int tofu_trust;
+    uint32_t trust_min_score;
+    uint32_t trust_initial_score;
+    uint32_t trust_penalty;
+    uint64_t trust_pin_ttl_ms;
+    junq_service_reputation_entry reputations[JUNQ_SERVICE_MAX_REPUTATIONS];
+    size_t reputation_next;
     junq_clock clock;
     junq_service_envelope_fn on_envelope;
     junq_service_circuit_ready_fn on_circuit_ready;
@@ -461,6 +480,16 @@ static const junq_service_descriptor *junq_service_descriptor_find(
     const junq_service *service, const junq_node_id *node_id,
     uint64_t now_ms, int direct_only);
 
+static int junq_service_reputation_permits(
+    junq_service *service, const junq_node_id *node_id, uint64_t now_ms,
+    int allow_tofu, junq_role_flags roles);
+static void junq_service_reputation_reward(
+    junq_service *service, const junq_node_id *node_id, uint64_t now_ms);
+static int junq_service_reputation_penalize(
+    junq_service *service, const junq_node_id *node_id, uint64_t now_ms);
+static void junq_service_descriptor_remove(
+    junq_service *service, const junq_node_id *node_id);
+
 static junq_status junq_service_verify_admission(
     junq_service *service, const junq_node_id *src, const uint8_t *data,
     size_t len, uint64_t now_ms)
@@ -482,7 +511,9 @@ static junq_status junq_service_verify_admission(
     } else {
         descriptor = junq_service_descriptor_find(service, src, now_ms, 1);
         if (descriptor == NULL ||
-            (descriptor->roles & JUNQ_ROLE_RELAY) == 0u) {
+            (descriptor->roles & JUNQ_ROLE_RELAY) == 0u ||
+            !junq_service_reputation_permits(service, src, now_ms, 0,
+                                             descriptor->roles)) {
             return JUNQ_ERR_CRYPTO;
         }
         sign_pk = descriptor->sign_pk;
@@ -501,11 +532,18 @@ static junq_status junq_service_verify_admission(
         return status;
     }
     status = junq_identity_verify(sign_pk, digest, sizeof(digest), signature);
-    if (status != JUNQ_OK) {
-        return status;
+    if (status == JUNQ_OK) {
+        junq_service_admission_store(service, circuit_id, expires);
+        if (descriptor != NULL) {
+            junq_service_reputation_reward(service, src, now_ms);
+        }
+        return JUNQ_OK;
     }
-    junq_service_admission_store(service, circuit_id, expires);
-    return JUNQ_OK;
+    if (descriptor != NULL &&
+        junq_service_reputation_penalize(service, src, now_ms)) {
+        junq_service_descriptor_remove(service, src);
+    }
+    return status;
 }
 
 static int junq_service_descriptor_allowed(
@@ -631,6 +669,186 @@ junq_status junq_service_descriptor_get(
 {
     return junq_service_descriptor_get_ex(service, node_id, now_ms, out,
                                           NULL);
+}
+
+static void junq_service_descriptor_remove(
+    junq_service *service, const junq_node_id *node_id)
+{
+    size_t i;
+
+    for (i = 0u; i < JUNQ_SERVICE_MAX_DESCRIPTORS; i++) {
+        junq_service_descriptor_entry *entry = &service->descriptors[i];
+
+        if (entry->used &&
+            junq_node_id_equal(&entry->descriptor.node_id, node_id)) {
+            memset(entry, 0, sizeof(*entry));
+            return;
+        }
+    }
+}
+
+static int junq_service_peer_policy_contains(
+    const junq_service *service, const junq_node_id *node_id)
+{
+    size_t i;
+
+    for (i = 0u; i < service->peer_policy_count; i++) {
+        if (junq_node_id_equal(&service->peer_policies[i].node_id,
+                               node_id)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static junq_service_reputation_entry *junq_service_reputation_lookup(
+    junq_service *service, const junq_node_id *node_id, uint64_t now_ms)
+{
+    size_t i;
+
+    for (i = 0u; i < JUNQ_SERVICE_MAX_REPUTATIONS; i++) {
+        junq_service_reputation_entry *entry = &service->reputations[i];
+
+        if (!entry->used ||
+            !junq_node_id_equal(&entry->node_id, node_id)) {
+            continue;
+        }
+        if (entry->expires_ms != 0u && now_ms > entry->expires_ms) {
+            memset(entry, 0, sizeof(*entry));
+            return NULL;
+        }
+        return entry;
+    }
+    return NULL;
+}
+
+static junq_service_reputation_entry *junq_service_reputation_store(
+    junq_service *service, const junq_node_id *node_id, uint32_t score,
+    uint64_t now_ms, int pinned)
+{
+    junq_service_reputation_entry *entry =
+        junq_service_reputation_lookup(service, node_id, now_ms);
+    size_t i;
+
+    if (entry == NULL) {
+        for (i = 0u; i < JUNQ_SERVICE_MAX_REPUTATIONS; i++) {
+            if (!service->reputations[i].used) {
+                entry = &service->reputations[i];
+                break;
+            }
+        }
+    }
+    if (entry == NULL) {
+        entry = &service->reputations[service->reputation_next];
+        service->reputation_next =
+            (service->reputation_next + 1u) % JUNQ_SERVICE_MAX_REPUTATIONS;
+    }
+    memset(entry, 0, sizeof(*entry));
+    entry->node_id = *node_id;
+    entry->score = score;
+    entry->updated_ms = now_ms;
+    entry->pinned = pinned ? 1 : 0;
+    entry->expires_ms =
+        (pinned && service->trust_pin_ttl_ms != 0u)
+            ? now_ms + service->trust_pin_ttl_ms
+            : 0u;
+    entry->used = 1;
+    return entry;
+}
+
+static int junq_service_reputation_permits(
+    junq_service *service, const junq_node_id *node_id, uint64_t now_ms,
+    int allow_tofu, junq_role_flags roles)
+{
+    junq_service_reputation_entry *entry =
+        junq_service_reputation_lookup(service, node_id, now_ms);
+
+    if (entry != NULL) {
+        return entry->score >= service->trust_min_score;
+    }
+    if (junq_service_peer_policy_contains(service, node_id)) {
+        (void)junq_service_reputation_store(
+            service, node_id, service->trust_initial_score, now_ms, 0);
+        return service->trust_initial_score >= service->trust_min_score;
+    }
+    if (!allow_tofu || !service->tofu_trust ||
+        (roles & JUNQ_ROLE_RELAY) == 0u ||
+        service->trust_initial_score < service->trust_min_score) {
+        return 0;
+    }
+    (void)junq_service_reputation_store(service, node_id,
+                                        service->trust_initial_score, now_ms,
+                                        1);
+    service->stats.trust_pins++;
+    return 1;
+}
+
+static void junq_service_reputation_reward(
+    junq_service *service, const junq_node_id *node_id, uint64_t now_ms)
+{
+    junq_service_reputation_entry *entry =
+        junq_service_reputation_lookup(service, node_id, now_ms);
+
+    if (entry == NULL) {
+        return;
+    }
+    if (entry->score < JUNQ_SERVICE_TRUST_MAX_SCORE) {
+        entry->score++;
+    }
+    entry->updated_ms = now_ms;
+}
+
+static int junq_service_reputation_penalize(
+    junq_service *service, const junq_node_id *node_id, uint64_t now_ms)
+{
+    junq_service_reputation_entry *entry =
+        junq_service_reputation_lookup(service, node_id, now_ms);
+
+    if (entry == NULL) {
+        return 0;
+    }
+    entry->score = (entry->score > service->trust_penalty)
+                       ? entry->score - service->trust_penalty
+                       : 0u;
+    entry->updated_ms = now_ms;
+    service->stats.trust_penalties++;
+    if (entry->pinned && entry->score < service->trust_min_score) {
+        memset(entry, 0, sizeof(*entry));
+        service->stats.trust_revocations++;
+        return 1;
+    }
+    return 0;
+}
+
+junq_status junq_service_reputation_get(
+    const junq_service *service, const junq_node_id *node_id,
+    uint64_t now_ms, junq_service_reputation *out)
+{
+    size_t i;
+
+    if (service == NULL || node_id == NULL || out == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    for (i = 0u; i < JUNQ_SERVICE_MAX_REPUTATIONS; i++) {
+        const junq_service_reputation_entry *entry =
+            &service->reputations[i];
+
+        if (!entry->used ||
+            !junq_node_id_equal(&entry->node_id, node_id)) {
+            continue;
+        }
+        if (entry->expires_ms != 0u && now_ms > entry->expires_ms) {
+            return JUNQ_ERR_NOT_FOUND;
+        }
+        memset(out, 0, sizeof(*out));
+        out->node_id = entry->node_id;
+        out->score = entry->score;
+        out->updated_ms = entry->updated_ms;
+        out->expires_ms = entry->expires_ms;
+        out->pinned = entry->pinned;
+        return JUNQ_OK;
+    }
+    return JUNQ_ERR_NOT_FOUND;
 }
 
 junq_status junq_service_forward_descriptors(junq_service *service,
@@ -1208,12 +1426,15 @@ static void junq_service_recv(void *ctx, const junq_node_id *src,
             junq_service_descriptor descriptor;
 
             if (junq_descriptor_verify(data, now_ms, &descriptor) ==
-                    JUNQ_OK &&
-                junq_service_descriptor_allowed(service, &descriptor)) {
+                JUNQ_OK) {
                 int direct =
                     junq_node_id_equal(src, &descriptor.node_id) ? 1 : 0;
 
-                if (direct || service->allow_transitive_descriptors) {
+                if (junq_service_descriptor_allowed(service, &descriptor) &&
+                    junq_service_reputation_permits(
+                        service, &descriptor.node_id, now_ms, direct,
+                        descriptor.roles) &&
+                    (direct || service->allow_transitive_descriptors)) {
                     junq_service_descriptor_store(service, &descriptor, data,
                                                   now_ms, direct);
                 }
@@ -1299,6 +1520,19 @@ junq_service *junq_service_new(const junq_service_config *config)
     service->peer_policy_count = config->peer_policy_count;
     service->require_peer_policy =
         (config->require_peer_policy != 0) ? 1 : 0;
+    service->tofu_trust = (config->tofu_trust != 0) ? 1 : 0;
+    service->trust_min_score = config->trust_min_score;
+    service->trust_initial_score =
+        (config->trust_initial_score != 0u)
+            ? config->trust_initial_score
+            : JUNQ_SERVICE_TRUST_INITIAL_DEFAULT;
+    service->trust_penalty = (config->trust_penalty != 0u)
+                                 ? config->trust_penalty
+                                 : JUNQ_SERVICE_TRUST_PENALTY_DEFAULT;
+    service->trust_pin_ttl_ms =
+        (config->trust_pin_ttl_ms != 0u)
+            ? config->trust_pin_ttl_ms
+            : JUNQ_SERVICE_TRUST_PIN_TTL_MS;
     if (service->trusted_entry.enabled &&
         (junq_node_id_is_zero(&service->trusted_entry.node_id) ||
          service->trusted_entry.sign_pk_len !=

@@ -18,6 +18,11 @@ typedef struct junq_service_policy_store {
     size_t peer_count;
     int require_peer_policy;
     int allow_transitive_descriptors;
+    int tofu_trust;
+    uint32_t trust_min_score;
+    uint32_t trust_initial_score;
+    uint32_t trust_penalty;
+    uint64_t trust_pin_ttl_ms;
 } junq_service_policy_store;
 
 void junq_service_policy_store_init(junq_service_policy_store *store);
@@ -26,7 +31,12 @@ void junq_service_policy_store_init(junq_service_policy_store *store);
  * Reads:
  *   trust.require_peer_policy = 0|1
  *   trust.allow_transitive   = 0|1
- *   trust.peer.N              = <64 hex node id>:relay[,storage,beacon,federation]
+ *   trust.tofu               = 0|1
+ *   trust.min_score          = u32
+ *   trust.initial_score      = u32
+ *   trust.penalty            = u32
+ *   trust.pin_ttl_ms         = u64
+ *   trust.peer.N             = <64 hex node id>:relay[,storage,beacon,federation]
  *
  * N is 0..63. CLIENT role is not allowed in a peer policy.
  */

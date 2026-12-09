@@ -36,6 +36,16 @@ int main(void)
     JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.allow_transitive",
                                        "true"),
                        JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.tofu", "1"),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.min_score", "2"),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.initial_score", "3"),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.penalty", "4"),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.pin_ttl_ms", "1234"),
+                       JUNQ_OK);
     make_peer_value(value, sizeof(value), &first, "relay,storage");
     JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.peer.0", value),
                        JUNQ_OK);
@@ -47,11 +57,32 @@ int main(void)
     JUNQ_TEST_CHECK_EQ(store.peer_count, 2u);
     JUNQ_TEST_CHECK_EQ(store.require_peer_policy, 1);
     JUNQ_TEST_CHECK_EQ(store.allow_transitive_descriptors, 1);
+    JUNQ_TEST_CHECK_EQ(store.tofu_trust, 1);
+    JUNQ_TEST_CHECK_EQ(store.trust_min_score, 2u);
+    JUNQ_TEST_CHECK_EQ(store.trust_initial_score, 3u);
+    JUNQ_TEST_CHECK_EQ(store.trust_penalty, 4u);
+    JUNQ_TEST_CHECK_EQ(store.trust_pin_ttl_ms, 1234u);
     JUNQ_TEST_CHECK(junq_node_id_equal(&store.peers[0].node_id, &first));
     JUNQ_TEST_CHECK_EQ(store.peers[0].required_roles,
                        JUNQ_ROLE_RELAY | JUNQ_ROLE_STORAGE);
     JUNQ_TEST_CHECK(junq_node_id_equal(&store.peers[1].node_id, &second));
     JUNQ_TEST_CHECK_EQ(store.peers[1].required_roles, JUNQ_ROLE_RELAY);
+
+    junq_config_init(&config);
+    JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.tofu", "1"),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.min_score", "5"),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.initial_score", "1"),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_service_policy_load(&store, &config),
+                       JUNQ_ERR_CONFIG);
+
+    junq_config_init(&config);
+    JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.min_score", "1001"),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_service_policy_load(&store, &config),
+                       JUNQ_ERR_CONFIG);
 
     junq_config_init(&config);
     JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.require_peer_policy",

@@ -3,6 +3,7 @@
 #include "junq/client.h"
 #include "junq/cover.h"
 #include "junq/envelope.h"
+#include "junq/identity.h"
 #include "junq/onion.h"
 #include "junq/pow.h"
 #include "junq/service.h"
@@ -10,6 +11,7 @@
 
 #include <string.h>
 
+#include "circuit/circuit_wire.h"
 #include "test.h"
 
 #define NODE_COUNT 4u
@@ -228,6 +230,7 @@ int main(void)
     size_t envelope_len = 0u;
     junq_policy policy;
     junq_service_descriptor descriptor;
+    junq_service_reputation reputation;
     junq_cell cell;
     junq_route_ticket bad_ticket;
     junq_route_ticket good_ticket;
@@ -325,6 +328,10 @@ int main(void)
             service_config.on_envelope = on_recipient;
             service_config.ctx = &recipient_ctx;
         } else if (i == IDX_A) {
+            service_config.tofu_trust = 1;
+            service_config.trust_initial_score = 2u;
+            service_config.trust_min_score = 1u;
+            service_config.trust_penalty = 3u;
             service_config.on_circuit_ready = on_circuit_ready;
             service_config.on_envelope = on_ack_envelope;
             service_config.ctx = &circuit_ready;
@@ -442,6 +449,79 @@ int main(void)
                            services[IDX_R2], &ids[IDX_A], 2000u,
                            &descriptor),
                        JUNQ_ERR_NOT_FOUND);
+
+    /* Dynamic trust: A pins R1 via TOFU, rejects forwarded strangers. */
+    JUNQ_TEST_CHECK_EQ(junq_service_publish_descriptor(
+                           services[IDX_R1], &ids[IDX_A], 2000u),
+                       JUNQ_OK);
+    pump_rounds(&seed, 2000u, 8u);
+    JUNQ_TEST_CHECK_EQ(junq_service_descriptor_get(
+                           services[IDX_A], &ids[IDX_R1], 2000u,
+                           &descriptor),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_service_reputation_get(
+                           services[IDX_A], &ids[IDX_R1], 2000u,
+                           &reputation),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(reputation.score, 2u);
+    JUNQ_TEST_CHECK_EQ(reputation.pinned, 1);
+    JUNQ_TEST_CHECK_EQ(junq_service_forward_descriptors(
+                           services[IDX_R1], &ids[IDX_A], 2000u),
+                       JUNQ_OK);
+    pump_rounds(&seed, 2000u, 8u);
+    JUNQ_TEST_CHECK_EQ(junq_service_descriptor_get(
+                           services[IDX_A], &ids[IDX_R2], 2000u,
+                           &descriptor),
+                       JUNQ_ERR_NOT_FOUND);
+
+    /* A valid admission rewards the peer; a bad signature revokes the pin. */
+    {
+        uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE];
+        uint8_t digest[JUNQ_HASH_SIZE];
+        uint8_t signature[JUNQ_HYBRID_SIGNATURE_SIZE];
+        uint8_t admission[JUNQ_CIRCUIT_ADMISSION_SIZE];
+        uint64_t expires = 6000u;
+
+        memset(circuit_id, 0x5a, sizeof(circuit_id));
+        JUNQ_TEST_CHECK_EQ(junq_circuit_admission_digest(
+                               circuit_id, &ids[IDX_R1], expires, digest),
+                           JUNQ_OK);
+        JUNQ_TEST_CHECK_EQ(junq_identity_sign(
+                               &identities[IDX_R1], digest, sizeof(digest),
+                               signature),
+                           JUNQ_OK);
+        JUNQ_TEST_CHECK_EQ(junq_circuit_admission_encode(
+                               circuit_id, &ids[IDX_R1], expires, signature,
+                               admission),
+                           JUNQ_OK);
+        JUNQ_TEST_CHECK_EQ(junq_transport_send(
+                               transports[IDX_R1], &ids[IDX_A],
+                               JUNQ_CHANNEL_CONTROL, admission,
+                               sizeof(admission)),
+                           JUNQ_OK);
+        pump_rounds(&seed, 2000u, 8u);
+        JUNQ_TEST_CHECK_EQ(junq_service_reputation_get(
+                               services[IDX_A], &ids[IDX_R1], 2000u,
+                               &reputation),
+                           JUNQ_OK);
+        JUNQ_TEST_CHECK_EQ(reputation.score, 3u);
+
+        admission[sizeof(admission) - 1u] ^= 0x01u;
+        JUNQ_TEST_CHECK_EQ(junq_transport_send(
+                               transports[IDX_R1], &ids[IDX_A],
+                               JUNQ_CHANNEL_CONTROL, admission,
+                               sizeof(admission)),
+                           JUNQ_OK);
+        pump_rounds(&seed, 2000u, 8u);
+        JUNQ_TEST_CHECK_EQ(junq_service_reputation_get(
+                               services[IDX_A], &ids[IDX_R1], 2000u,
+                               &reputation),
+                           JUNQ_ERR_NOT_FOUND);
+        JUNQ_TEST_CHECK_EQ(junq_service_descriptor_get(
+                               services[IDX_A], &ids[IDX_R1], 2000u,
+                               &descriptor),
+                           JUNQ_ERR_NOT_FOUND);
+    }
 
     make_route(&route, ids, identities, &policy);
     make_route(&compact_route, ids, identities, &compact_policy);

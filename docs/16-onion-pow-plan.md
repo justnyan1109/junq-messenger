@@ -564,7 +564,15 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
   `require_peer_policy`, descriptors от неизвестных node/ролей
   отбрасываются; forwarded не может понизить direct descriptor.
 - политика грузится из `junq_config`: `trust.require_peer_policy`,
-  `trust.allow_transitive`, `trust.peer.N = <64 hex>:relay,storage,...`.
+  `trust.allow_transitive`, `trust.peer.N = <64 hex>:relay,storage,...`,
+  `trust.tofu`, `trust.min_score`, `trust.initial_score`, `trust.penalty`,
+  `trust.pin_ttl_ms`.
+- dynamic trust: direct relay descriptor от неизвестного узла при
+  `trust.tofu=1` пинится (TOFU) со score `initial`; static peer policy
+  создаёт запись со score `initial` без срока. Forwarded descriptors не
+  пинятся. Успешный admission повышает score, невалидная подпись —
+  штраф; pinned-узел ниже `min_score` отзывается вместе с descriptor'ом.
+  Score ограничен `JUNQ_SERVICE_TRUST_MAX_SCORE`.
 - `junq_circuit_rekey` вращает per-hop data keys без нового PoW: на каждый
   hop уходит отдельная REKEY-ячейка (KEM ct на onion pk этого relay) со
   своим return onion ACK. Relay ставит новый ключ и держит предыдущий
@@ -585,9 +593,11 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
   вызвать `junq_circuit_open` заново;
 - descriptor gossip: direct + транзитивный forwarding. Forwarded
   descriptors discovery-only; для admission нужен direct descriptor или
-  static `trusted_entry`. Peer allow-list есть, но он статический;
-  Sybil/репутация/динамическая trust-policy — открытый вопрос; роли в
-  descriptor self-asserted;
+  static `trusted_entry`. Peer allow-list есть; dynamic trust — TOFU +
+  score + отзыв pinned-узлов, но Sybil/staking/глобальная репутация и
+  персистентность score не решены; роли в descriptor self-asserted;
+- TOFU-таблица ограничена 64 записями и живёт в памяти; pinned-узлы
+  отзываются только по штрафам, ручного revoke API пока нет;
 - static `trusted_entry` остаётся как fallback, но в e2e используется
   descriptor-based admission;
 - ACK идёт onion-путём, если клиент прислал return-блок; прямой
@@ -602,8 +612,8 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 
 Дальше:
 
-1. Транзитивный descriptor trust-policy уже есть — следующий шаг
-   репутация/динамическая политика.
+1. Персистентность reputation/TOFU-пинов и ручной revoke/allow-list API;
+   staking/глобальная репутация пока вне scope.
 2. Более сильная неотличимость объёма/тайминга и sender/recipient
    metadata.
 3. Автоматическое переоткрытие circuit при исчерпании rekey retry.

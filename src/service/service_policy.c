@@ -88,11 +88,17 @@ junq_status junq_service_policy_load(junq_service_policy_store *store,
     junq_service_policy_store parsed;
     size_t i;
     int value = 0;
+    uint32_t u32 = 0u;
+    uint64_t u64 = 0u;
 
     if (store == NULL || config == NULL) {
         return JUNQ_ERR_INVALID;
     }
     junq_service_policy_store_init(&parsed);
+    parsed.trust_min_score = 1u;
+    parsed.trust_initial_score = 1u;
+    parsed.trust_penalty = 3u;
+    parsed.trust_pin_ttl_ms = 600000u;
 
     if (junq_config_get_bool(config, "trust.require_peer_policy", &value) ==
         JUNQ_OK) {
@@ -101,6 +107,29 @@ junq_status junq_service_policy_load(junq_service_policy_store *store,
     if (junq_config_get_bool(config, "trust.allow_transitive", &value) ==
         JUNQ_OK) {
         parsed.allow_transitive_descriptors = value ? 1 : 0;
+    }
+    if (junq_config_get_bool(config, "trust.tofu", &value) == JUNQ_OK) {
+        parsed.tofu_trust = value ? 1 : 0;
+    }
+    if (junq_config_get_u32(config, "trust.min_score", &u32) == JUNQ_OK) {
+        parsed.trust_min_score = u32;
+    }
+    if (junq_config_get_u32(config, "trust.initial_score", &u32) ==
+        JUNQ_OK) {
+        parsed.trust_initial_score = u32;
+    }
+    if (junq_config_get_u32(config, "trust.penalty", &u32) == JUNQ_OK) {
+        parsed.trust_penalty = u32;
+    }
+    if (junq_config_get_u64(config, "trust.pin_ttl_ms", &u64) == JUNQ_OK) {
+        parsed.trust_pin_ttl_ms = u64;
+    }
+    if (parsed.trust_min_score > JUNQ_SERVICE_TRUST_MAX_SCORE ||
+        parsed.trust_initial_score > JUNQ_SERVICE_TRUST_MAX_SCORE ||
+        parsed.trust_penalty > JUNQ_SERVICE_TRUST_MAX_SCORE ||
+        (parsed.tofu_trust &&
+         parsed.trust_initial_score < parsed.trust_min_score)) {
+        return JUNQ_ERR_CONFIG;
     }
 
     for (i = 0u; i < JUNQ_SERVICE_POLICY_MAX_PEERS; i++) {

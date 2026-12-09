@@ -69,9 +69,9 @@ jnet даёт:
   admission и per-hop rekey без нового PoW с ACK от каждого hop,
   retry и таймером;
 - service descriptors: self-signed node/roles/sign/kem, direct + forwarded
-  gossip по control-каналу, peer allow-list из конфига, кэш и
-  descriptor-based admission (admission использует только direct
-  descriptor);
+  gossip по control-каналу, peer allow-list из конфига, dynamic
+  TOFU/score trust с отзывом, кэш и descriptor-based admission
+  (admission использует только direct descriptor);
 - cover/data наблюдения смешиваются в entropy pool seed-генератора через
   секретное сэмплирование (по умолчанию ~1/8), control — полностью;
 - 17 тестов, `ctest` зелёный; A—B—C на jnet loopback TCP.
@@ -168,9 +168,10 @@ ctest --test-dir build --output-on-failure
   отсутствии ready нужно открыть circuit заново.
 - Forwarded descriptors — discovery-only; admission требует direct
   descriptor или static trusted entry.
-- Peer allow-list задаётся конфигом, но остаётся статическим;
-  Sybil/репутация/динамическая trust-policy пока не решены. Роли в
-  descriptor self-asserted.
+- Peer allow-list задаётся конфигом; dynamic trust — TOFU-пины, score и
+  отзыв по штрафам, но без персистентности и ручного revoke API.
+  Sybil/staking/глобальная репутация пока не решены. Роли в descriptor
+  self-asserted.
 - Static `trusted_entry` остаётся fallback-конфигом.
 - Circuit живёт 60 s; close есть. `junq_circuit_rekey` вращает per-hop
   ключи без нового PoW; каждый hop возвращает onion ACK, клиент
