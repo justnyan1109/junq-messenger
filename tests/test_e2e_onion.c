@@ -720,7 +720,7 @@ int main(void)
             pump_rounds(&seed, 3400u, 50u);
             JUNQ_TEST_CHECK_EQ(circuit.rekey.pending, 0);
             JUNQ_TEST_CHECK_EQ(circuit.key_generation, 1u);
-            JUNQ_TEST_CHECK_EQ(circuit_ready.rekey_acks, 1u);
+            JUNQ_TEST_CHECK_EQ(circuit_ready.rekey_acks, 3u);
             JUNQ_TEST_CHECK(r1 != NULL && r1->circuit_rekeys >= 1u);
             JUNQ_TEST_CHECK(r2 != NULL && r2->circuit_rekeys >= 1u);
             JUNQ_TEST_CHECK(r3 != NULL && r3->circuit_rekeys >= 1u);

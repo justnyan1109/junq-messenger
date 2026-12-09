@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "junq/circuit.h"
 #include "junq/crypto.h"
 #include "test.h"
 
@@ -49,6 +50,47 @@ static void test_roundtrip(junq_kem_alg alg, uint8_t flags,
     }
 }
 
+static void test_ack_masking(void)
+{
+    junq_circuit circuit;
+    uint8_t ack[JUNQ_CIRCUIT_REKEY_ACK_PAYLOAD_SIZE];
+    size_t hop;
+
+    memset(&circuit, 0, sizeof(circuit));
+    memset(circuit.circuit_id, 0x77, sizeof(circuit.circuit_id));
+    circuit.active = 1;
+    circuit.ready = 1;
+    circuit.rekey.pending = 1;
+    circuit.rekey.hops = 3u;
+    circuit.rekey.generation = 4u;
+    memset(circuit.rekey.key, 0x9a, sizeof(circuit.rekey.key));
+
+    for (hop = 0u; hop < 3u; hop++) {
+        JUNQ_TEST_CHECK_EQ(junq_circuit_rekey_ack_encode(
+                               circuit.circuit_id, 4u, (uint8_t)hop, ack),
+                           JUNQ_OK);
+        JUNQ_TEST_CHECK_EQ(junq_circuit_on_rekey_ack(
+                               &circuit, ack, sizeof(ack), 1000u),
+                           JUNQ_OK);
+        if (hop + 1u < 3u) {
+            JUNQ_TEST_CHECK_EQ(circuit.rekey.pending, 1);
+            JUNQ_TEST_CHECK_EQ(circuit.key_generation, 0u);
+        }
+    }
+    JUNQ_TEST_CHECK_EQ(circuit.rekey.pending, 0);
+    JUNQ_TEST_CHECK_EQ(circuit.key_generation, 4u);
+    JUNQ_TEST_CHECK_EQ(circuit.data_key[2][0], 0x9au);
+    JUNQ_TEST_CHECK_EQ(circuit.next_rekey_ms,
+                       1000u + JUNQ_CIRCUIT_REKEY_INTERVAL_MS);
+
+    JUNQ_TEST_CHECK_EQ(junq_circuit_rekey_ack_encode(
+                           circuit.circuit_id, 4u, 0u, ack),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_circuit_on_rekey_ack(
+                           &circuit, ack, sizeof(ack), 1000u),
+                       JUNQ_ERR_INVALID);
+}
+
 int main(void)
 {
     uint8_t cell_id[JUNQ_CELL_ID_SIZE];
@@ -59,6 +101,7 @@ int main(void)
     uint8_t ack[JUNQ_CIRCUIT_REKEY_ACK_PAYLOAD_SIZE];
     uint8_t parsed_circuit_id[JUNQ_CIRCUIT_ID_SIZE];
     uint64_t parsed_generation = 0u;
+    uint8_t parsed_hop = 0u;
     size_t encoded_len = 0u;
     junq_circuit_rekey_info info;
     size_t ct_len = junq_kem_ciphertext_size(JUNQ_KEM_X25519);
@@ -110,18 +153,21 @@ int main(void)
                            0u, encoded, 4u, &encoded_len),
                        JUNQ_ERR_LIMIT);
 
-    JUNQ_TEST_CHECK_EQ(junq_circuit_rekey_ack_encode(circuit_id, 7u, ack),
+    JUNQ_TEST_CHECK_EQ(junq_circuit_rekey_ack_encode(circuit_id, 7u, 2u, ack),
                        JUNQ_OK);
     JUNQ_TEST_CHECK_EQ(junq_circuit_rekey_ack_decode(
                            ack, sizeof(ack), parsed_circuit_id,
-                           &parsed_generation),
+                           &parsed_generation, &parsed_hop),
                        JUNQ_OK);
     JUNQ_TEST_CHECK(memcmp(parsed_circuit_id, circuit_id,
                            sizeof(circuit_id)) == 0);
     JUNQ_TEST_CHECK_EQ(parsed_generation, 7u);
+    JUNQ_TEST_CHECK_EQ(parsed_hop, 2u);
     JUNQ_TEST_CHECK_EQ(junq_circuit_rekey_ack_decode(
                            ack, sizeof(ack) - 1u, parsed_circuit_id,
-                           &parsed_generation),
+                           &parsed_generation, &parsed_hop),
                        JUNQ_ERR_INVALID);
+
+    test_ack_masking();
     return junq_test_finish("test_circuit_wire");
 }

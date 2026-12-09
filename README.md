@@ -66,7 +66,8 @@ jnet даёт:
 - stateful circuit: setup через 3 relay, один Argon2id, затем data/cover
   по `circuit_id` без per-cell KEM/PoW; cover на circuit неотличим от DATA
   на relay; есть onion-native `CIRCUIT_READY` ACK, close, signed hop
-  admission и per-hop rekey без нового PoW с ACK/retry/таймером;
+  admission и per-hop rekey без нового PoW с ACK от каждого hop,
+  retry и таймером;
 - service descriptors: self-signed node/roles/sign/kem, direct + forwarded
   gossip по control-каналу, peer allow-list из конфига, кэш и
   descriptor-based admission (admission использует только direct
@@ -172,9 +173,10 @@ ctest --test-dir build --output-on-failure
   descriptor self-asserted.
 - Static `trusted_entry` остаётся fallback-конфигом.
 - Circuit живёт 60 s; close есть. `junq_circuit_rekey` вращает per-hop
-  ключи без нового PoW, `junq_circuit_tick` делает retry и плановую
-  ротацию; клиент переключает ключи по onion ACK финального relay.
-  Потеря ACK после retry требует нового circuit.
+  ключи без нового PoW; каждый hop возвращает onion ACK, клиент
+  переключает ключи после ACK от всех hop. `junq_circuit_tick` делает
+  retry и плановую ротацию. Потеря ACK после retry требует нового
+  circuit.
 - При `cover_enabled` batching держит `batch_max <= batch_min`, чтобы за
   tick уходило ровно `batch_min` ячеек без всплесков от real-трафика.
 - Публичный cover-шум смешивается в entropy pool beacon'а, но security

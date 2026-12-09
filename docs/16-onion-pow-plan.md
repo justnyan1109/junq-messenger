@@ -566,12 +566,13 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 - политика грузится из `junq_config`: `trust.require_peer_policy`,
   `trust.allow_transitive`, `trust.peer.N = <64 hex>:relay,storage,...`.
 - `junq_circuit_rekey` вращает per-hop data keys без нового PoW: на каждый
-  hop уходит отдельная REKEY-ячейка (KEM ct на onion pk этого relay),
-  relay ставит новый ключ и держит предыдущий grace-окно, чтобы
-  in-flight data ещё открывалась. Финальный relay возвращает onion-native
-  ACK `circuit_id + generation`; клиент переключает ключи только после
-  него. `junq_circuit_tick` повторяет rekey-ячейки до ACK и запускает
-  плановую ротацию каждые `JUNQ_CIRCUIT_REKEY_INTERVAL_MS`.
+  hop уходит отдельная REKEY-ячейка (KEM ct на onion pk этого relay) со
+  своим return onion ACK. Relay ставит новый ключ и держит предыдущий
+  grace-окно, чтобы in-flight data ещё открывалась; ACK содержит
+  `circuit_id + generation + hop`. Клиент переключает ключи только после
+  ACK от всех hop. `junq_circuit_tick` повторяет rekey-ячейки до полного
+  ACK и запускает плановую ротацию каждые
+  `JUNQ_CIRCUIT_REKEY_INTERVAL_MS`.
 - `junq_circuit_close` шлёт close-ячейку, relay снимают state hop by hop.
 - cover/data/control наблюдения смешиваются в entropy pool beacon'а;
   cover/data — через секретное сэмплирование (`entropy_sample_bits`,
@@ -592,9 +593,8 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 - ACK идёт onion-путём, если клиент прислал return-блок; прямой
   `CIRCUIT_READY` — только legacy fallback;
 - circuit живёт 60 s; close есть. Rekey вращает только ключи, не
-  `circuit_id` и не срок; ACK приходит от финального relay после
-  установки его ключа, поэтому предыдущие hop'ы должны успеть
-  обработать свои ячейки (на практике они отправлены раньше). Потеря
+  `circuit_id` и не срок; ACK приходит от каждого hop через свой return
+  onion, поэтому переключение не зависит от порядка доставки. Потеря
   ACK лечится retry; после исчерпания retry клиент остаётся на старых
   ключах до grace-окна и затем должен открыть новый circuit;
 - circuit cover неотличим от DATA на relay, но глобальный наблюдатель всё
@@ -602,12 +602,11 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 
 Дальше:
 
-1. Per-hop rekey ACK или явное подтверждение каждого hop вместо
-   финального ACK.
-2. Транзитивный descriptor trust-policy уже есть — следующий шаг
+1. Транзитивный descriptor trust-policy уже есть — следующий шаг
    репутация/динамическая политика.
-3. Более сильная неотличимость объёма/тайминга и sender/recipient
+2. Более сильная неотличимость объёма/тайминга и sender/recipient
    metadata.
+3. Автоматическое переоткрытие circuit при исчерпании rekey retry.
 
 ## 11. Acceptance
 

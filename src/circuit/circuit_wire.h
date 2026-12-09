@@ -30,7 +30,7 @@
     (JUNQ_CIRCUIT_REKEY_COMMON + JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE)
 #define JUNQ_CIRCUIT_REKEY_FLAG_ACK 1u
 #define JUNQ_CIRCUIT_REKEY_ACK_PAYLOAD_SIZE \
-    (JUNQ_CIRCUIT_ID_SIZE + 8u)
+    (JUNQ_CIRCUIT_ID_SIZE + 8u + 1u)
 
 #define JUNQ_CIRCUIT_SETUP_MAGIC0 'J'
 #define JUNQ_CIRCUIT_SETUP_MAGIC1 'C'
@@ -129,10 +129,11 @@ junq_status junq_circuit_rekey_parse(
 
 junq_status junq_circuit_rekey_ack_encode(
     const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t generation,
-    uint8_t out[JUNQ_CIRCUIT_REKEY_ACK_PAYLOAD_SIZE]);
+    uint8_t hop, uint8_t out[JUNQ_CIRCUIT_REKEY_ACK_PAYLOAD_SIZE]);
 junq_status junq_circuit_rekey_ack_decode(
     const uint8_t *data, size_t len,
-    uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t *generation);
+    uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t *generation,
+    uint8_t *hop);
 
 junq_status junq_circuit_ready_encode(
     const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint8_t status,
