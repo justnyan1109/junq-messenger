@@ -553,8 +553,10 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
   admission следующему hop; следующий relay проверяет его по descriptor
   predecessor'а (или по static pinned key, если descriptor ещё нет).
 - service descriptors: self-signed `node_id + roles + sign/kem pk`,
-  публикация по control-каналу и кэш на relay; descriptor принимается
-  только если `src == node_id`.
+  публикация по control-каналу и кэш на relay. Direct descriptor
+  (`src == node_id`) используется для admission; forwarded descriptor
+  принимается только при `allow_transitive_descriptors` и только для
+  discovery, не для проверки admission.
 - `junq_circuit_close` шлёт close-ячейку, relay снимают state hop by hop.
 - cover/data/control наблюдения смешиваются в entropy pool beacon'а;
   cover/data — через секретное сэмплирование (`entropy_sample_bits`,
@@ -565,9 +567,10 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 
 - setup ACK есть, но автоматического retry нет: при отсутствии ready нужно
   вызвать `junq_circuit_open` заново;
-- descriptor gossip пока **direct-source**: узел публикует descriptor
-  напрямую соседям; транзитивного gossip и trust-policy нет. Роли в
-  descriptor self-asserted; Sybil/allow-list — открытый вопрос;
+- descriptor gossip: direct + транзитивный forwarding. Forwarded
+  descriptors discovery-only; для admission нужен direct descriptor или
+  static `trusted_entry`. Trust-policy для forwarded ролей и Sybil/
+  allow-list — открытый вопрос; роли в descriptor self-asserted;
 - static `trusted_entry` остаётся как fallback, но в e2e используется
   descriptor-based admission;
 - ACK идёт напрямую финальный relay → клиент, не через onion;

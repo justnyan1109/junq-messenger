@@ -257,6 +257,7 @@ int main(void)
         service_config.roles = (i == IDX_A) ? JUNQ_ROLE_CLIENT
                                             : JUNQ_ROLE_RELAY;
         service_config.beacon = beacons[i];
+        service_config.allow_transitive_descriptors = 1;
         service_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
         service_config.require_pow = (i == IDX_A) ? 0 : 1;
         service_config.clock = clock;
@@ -359,6 +360,19 @@ int main(void)
                            services[IDX_R3], &ids[IDX_R2], 2000u,
                            &descriptor),
                        JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_service_forward_descriptors(
+                           services[IDX_R2], &ids[IDX_R3], 2000u),
+                       JUNQ_OK);
+    pump_rounds(&seed, 2000u, 8u);
+    {
+        int direct = -1;
+
+        JUNQ_TEST_CHECK_EQ(junq_service_descriptor_get_ex(
+                               services[IDX_R3], &ids[IDX_R1], 2000u,
+                               &descriptor, &direct),
+                           JUNQ_OK);
+        JUNQ_TEST_CHECK_EQ(direct, 0);
+    }
 
     make_route(&route, ids, identities, &policy);
     make_route(&compact_route, ids, identities, &compact_policy);

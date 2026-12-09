@@ -77,6 +77,7 @@ typedef struct junq_service_config {
     uint32_t allowed_cell_sizes;
     uint32_t allowed_onion_kems;
     junq_service_trusted_entry trusted_entry;
+    int allow_transitive_descriptors;
     junq_clock clock;              /* zero-initialized => system clock */
     junq_service_envelope_fn on_envelope;
     junq_service_circuit_ready_fn on_circuit_ready;
@@ -101,10 +102,24 @@ junq_status junq_service_publish_descriptor(junq_service *service,
                                             const junq_node_id *dst,
                                             uint64_t now_ms);
 
-/* Returns a cached, verified descriptor (direct-source gossip in v0). */
+/* Returns a cached, verified descriptor (direct or forwarded). */
 junq_status junq_service_descriptor_get(
     const junq_service *service, const junq_node_id *node_id,
     uint64_t now_ms, junq_service_descriptor *out);
+
+/* Same, plus direct=1 for a directly received descriptor. */
+junq_status junq_service_descriptor_get_ex(
+    const junq_service *service, const junq_node_id *node_id,
+    uint64_t now_ms, junq_service_descriptor *out, int *out_direct);
+
+/*
+ * Forwards all live cached descriptors to dst. Received forwarded
+ * descriptors are accepted for discovery only when allow_transitive_descriptors
+ * is set; they are never used to verify hop admission.
+ */
+junq_status junq_service_forward_descriptors(junq_service *service,
+                                             const junq_node_id *dst,
+                                             uint64_t now_ms);
 
 #ifdef __cplusplus
 }

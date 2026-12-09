@@ -32,7 +32,9 @@ typedef struct junq_service_pending_admission {
 
 typedef struct junq_service_descriptor_entry {
     junq_service_descriptor descriptor;
+    uint8_t raw[JUNQ_DESCRIPTOR_SIZE];
     uint64_t expires_ms;
+    int direct;
     int used;
 } junq_service_descriptor_entry;
 
@@ -52,6 +54,7 @@ struct junq_service {
     uint32_t allowed_cell_sizes;
     uint32_t allowed_onion_kems;
     junq_service_trusted_entry trusted_entry;
+    int allow_transitive_descriptors;
     junq_clock clock;
     junq_service_envelope_fn on_envelope;
     junq_service_circuit_ready_fn on_circuit_ready;
@@ -443,7 +446,7 @@ static junq_status junq_service_issue_admission(
 
 static const junq_service_descriptor *junq_service_descriptor_find(
     const junq_service *service, const junq_node_id *node_id,
-    uint64_t now_ms);
+    uint64_t now_ms, int direct_only);
 
 static junq_status junq_service_verify_admission(
     junq_service *service, const junq_node_id *src, const uint8_t *data,
@@ -464,7 +467,7 @@ static junq_status junq_service_verify_admission(
         }
         sign_pk = service->trusted_entry.sign_pk;
     } else {
-        descriptor = junq_service_descriptor_find(service, src, now_ms);
+        descriptor = junq_service_descriptor_find(service, src, now_ms, 1);
         if (descriptor == NULL ||
             (descriptor->roles & JUNQ_ROLE_RELAY) == 0u) {
             return JUNQ_ERR_CRYPTO;
@@ -494,7 +497,7 @@ static junq_status junq_service_verify_admission(
 
 static void junq_service_descriptor_store(
     junq_service *service, const junq_service_descriptor *descriptor,
-    uint64_t now_ms)
+    const uint8_t raw[JUNQ_DESCRIPTOR_SIZE], uint64_t now_ms, int direct)
 {
     junq_service_descriptor_entry *entry = NULL;
     size_t i;
@@ -522,15 +525,19 @@ static void junq_service_descriptor_store(
     }
     memset(entry, 0, sizeof(*entry));
     entry->descriptor = *descriptor;
+    if (raw != NULL) {
+        memcpy(entry->raw, raw, JUNQ_DESCRIPTOR_SIZE);
+    }
     entry->expires_ms = descriptor->expires_ms;
+    entry->direct = direct ? 1 : 0;
     entry->used = 1;
     service->stats.descriptors++;
     (void)now_ms;
 }
 
-static const junq_service_descriptor *junq_service_descriptor_find(
+static const junq_service_descriptor_entry *junq_service_descriptor_entry_find(
     const junq_service *service, const junq_node_id *node_id,
-    uint64_t now_ms)
+    uint64_t now_ms, int direct_only)
 {
     size_t i;
 
@@ -542,27 +549,78 @@ static const junq_service_descriptor *junq_service_descriptor_find(
             continue;
         }
         if (now_ms > entry->expires_ms) {
-            return NULL;
+            continue;
         }
-        return &entry->descriptor;
+        if (direct_only && !entry->direct) {
+            continue;
+        }
+        return entry;
     }
     return NULL;
+}
+
+static const junq_service_descriptor *junq_service_descriptor_find(
+    const junq_service *service, const junq_node_id *node_id,
+    uint64_t now_ms, int direct_only)
+{
+    const junq_service_descriptor_entry *entry =
+        junq_service_descriptor_entry_find(service, node_id, now_ms,
+                                           direct_only);
+
+    return (entry != NULL) ? &entry->descriptor : NULL;
+}
+
+junq_status junq_service_descriptor_get_ex(
+    const junq_service *service, const junq_node_id *node_id,
+    uint64_t now_ms, junq_service_descriptor *out, int *out_direct)
+{
+    const junq_service_descriptor_entry *entry;
+
+    if (service == NULL || node_id == NULL || out == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    entry = junq_service_descriptor_entry_find(service, node_id, now_ms, 0);
+    if (entry == NULL) {
+        return JUNQ_ERR_NOT_FOUND;
+    }
+    *out = entry->descriptor;
+    if (out_direct != NULL) {
+        *out_direct = entry->direct;
+    }
+    return JUNQ_OK;
 }
 
 junq_status junq_service_descriptor_get(
     const junq_service *service, const junq_node_id *node_id,
     uint64_t now_ms, junq_service_descriptor *out)
 {
-    const junq_service_descriptor *descriptor;
+    return junq_service_descriptor_get_ex(service, node_id, now_ms, out,
+                                          NULL);
+}
 
-    if (service == NULL || node_id == NULL || out == NULL) {
+junq_status junq_service_forward_descriptors(junq_service *service,
+                                             const junq_node_id *dst,
+                                             uint64_t now_ms)
+{
+    size_t i;
+
+    if (service == NULL || dst == NULL) {
         return JUNQ_ERR_INVALID;
     }
-    descriptor = junq_service_descriptor_find(service, node_id, now_ms);
-    if (descriptor == NULL) {
-        return JUNQ_ERR_NOT_FOUND;
+    for (i = 0u; i < JUNQ_SERVICE_MAX_DESCRIPTORS; i++) {
+        junq_service_descriptor_entry *entry = &service->descriptors[i];
+        junq_status status;
+
+        if (!entry->used || now_ms > entry->expires_ms) {
+            continue;
+        }
+        status = junq_transport_send(service->transport, dst,
+                                     JUNQ_CHANNEL_CONTROL, entry->raw,
+                                     JUNQ_DESCRIPTOR_SIZE);
+        if (status != JUNQ_OK) {
+            return status;
+        }
     }
-    *out = *descriptor;
     return JUNQ_OK;
 }
 
@@ -694,7 +752,7 @@ static junq_status junq_service_circuit_setup(
         }
     } else {
         const junq_service_descriptor *src_descriptor =
-            junq_service_descriptor_find(service, src, now_ms);
+            junq_service_descriptor_find(service, src, now_ms, 1);
 
         if (src_descriptor != NULL &&
             (src_descriptor->roles & JUNQ_ROLE_RELAY) != 0u) {
@@ -965,9 +1023,14 @@ static void junq_service_recv(void *ctx, const junq_node_id *src,
             junq_service_descriptor descriptor;
 
             if (junq_descriptor_verify(data, now_ms, &descriptor) ==
-                    JUNQ_OK &&
-                junq_node_id_equal(src, &descriptor.node_id)) {
-                junq_service_descriptor_store(service, &descriptor, now_ms);
+                JUNQ_OK) {
+                int direct =
+                    junq_node_id_equal(src, &descriptor.node_id) ? 1 : 0;
+
+                if (direct || service->allow_transitive_descriptors) {
+                    junq_service_descriptor_store(service, &descriptor, data,
+                                                  now_ms, direct);
+                }
             }
             return;
         }
@@ -1035,6 +1098,8 @@ junq_service *junq_service_new(const junq_service_config *config)
     service->allowed_cell_sizes = config->allowed_cell_sizes;
     service->allowed_onion_kems = config->allowed_onion_kems;
     service->trusted_entry = config->trusted_entry;
+    service->allow_transitive_descriptors =
+        (config->allow_transitive_descriptors != 0) ? 1 : 0;
     if (service->trusted_entry.enabled &&
         (junq_node_id_is_zero(&service->trusted_entry.node_id) ||
          service->trusted_entry.sign_pk_len !=
