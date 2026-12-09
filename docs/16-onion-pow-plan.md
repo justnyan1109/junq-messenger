@@ -374,6 +374,59 @@ src/client/         client send
    сообщение через onion, relay-логи без plaintext.
 8. CLI/demo — после стабильных тестов.
 
+## 9.1. PQ vs EC: где сейчас реально PQ
+
+Важно не путать три слоя:
+
+| Слой | Что сейчас в коде |
+|---|---|
+| jnet link/session | адаптер умеет classic и hybrid; в `test_jnet_transport` используются **classic** Ed25519+X25519 identities. jnet умеет hybrid, но в тесте он не включён. |
+| `junq` onion layer | hybrid X25519+ML-KEM-768 на каждый hop и каждое сообщение; в ячейке два KEM ct: текущий и следующий. |
+| `junq` E2E envelope | hybrid KEM + hybrid подпись Ed25519+ML-DSA-65 на каждое сообщение. |
+
+То есть «транспорт уже EC+PQ» в текущем тесте неверно: транспорт classic,
+а PQ находится в E2E/onion. Если включить PQ в jnet, это защитит линки, но
+**не заменит** E2E PQ: relay всё равно снимает transport-шифрование,
+видит E2E ciphertext и может его сохранить.
+
+### Что даёт EC-only
+
+Если убрать PQ из E2E и onion:
+
+| | hybrid PQ | EC-only |
+|---|---|---|
+| Envelope | 6671 B | ~2274 B |
+| Cell | 16384 B | ~4096 B |
+| Трафик на 3 hop | ~48 KiB | ~12 KiB |
+| Макс. сообщение | 2046 B | 2046 B (или ~3.4 KB в 4 KiB cell) |
+| PQ E2E | да | нет |
+
+Экономия реальная, но теряется harvest-now-decrypt-later защита для
+содержимого и PQ-аутентичность отправителя. Transport PQ этого не
+компенсирует, потому что E2E ciphertext виден на каждом relay.
+
+### Что реально overkill
+
+Overkill — не PQ сам по себе, а **полный KEM+подпись на каждое сообщение
+и каждый hop**. Правильное решение для трафика:
+
+1. PQ handshake/circuit один раз.
+2. Дальше симметричные ключи на сообщения/ячейки.
+3. Onion-слой использует ключ circuit, а не новый KEM ct в каждой ячейке.
+
+Тогда per-message overhead падает до header + AEAD tag, можно вернуться к
+4 KiB ячейкам и увеличить максимальное сообщение без потери PQ.
+
+### Практический компромисс
+
+- `pq` (default): hybrid E2E, 16 KiB cell, 2046 B.
+- `ec` (dev/perf, явный профиль): X25519+Ed25519, 4 KiB cell, ~12 KiB
+  трафика. Не включать по умолчанию и честно писать «не PQ».
+- `ec-onion` (компромисс): onion-слои X25519, E2E envelope остаётся
+  hybrid PQ; 8 KiB cell, ~24 KiB трафика. PQ содержимого/подписи
+  сохраняется, PQ hop-ключей — нет.
+- стратегически: PQ session/circuit, затем симметричные сообщения.
+
 ## 10. Cover, circuit and persistent links
 
 Текущее состояние:
