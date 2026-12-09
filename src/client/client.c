@@ -413,6 +413,62 @@ cleanup:
     return status;
 }
 
+static junq_status junq_client_build_return_ack(
+    junq_client *client, const junq_onion_route *route,
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t now_ms,
+    junq_cell *out_cell)
+{
+    junq_policy return_policy;
+    junq_onion_route return_route;
+    junq_identity *identity = &client->identity;
+    uint8_t envelope[JUNQ_ENVELOPE_MAX_SIZE];
+    size_t envelope_len = 0u;
+    const junq_node_id *local_id;
+    size_t n = route->hop_count;
+    size_t i;
+    junq_status status;
+
+    if (n == 0u || n > JUNQ_CIRCUIT_MAX_HOPS) {
+        return JUNQ_ERR_INVALID;
+    }
+    local_id = junq_transport_local_id(client->transport);
+    if (local_id == NULL) {
+        return JUNQ_ERR_STATE;
+    }
+    memset(&return_policy, 0, sizeof(return_policy));
+    return_policy.onion_kem = JUNQ_KEM_X25519;
+    return_policy.e2e_kem = JUNQ_KEM_X25519;
+    return_policy.e2e_sig = JUNQ_SIG_ED25519;
+    return_policy.cell_size = 4096u;
+    return_policy.plaintext_size = 512u;
+    return_policy.hop_count = (uint8_t)n;
+
+    memset(&return_route, 0, sizeof(return_route));
+    return_route.hop_count = n;
+    for (i = 0u; i + 1u < n; i++) {
+        size_t src_idx = n - 2u - i;
+
+        return_route.hops[i].node_id = route->hops[src_idx].node_id;
+        memcpy(return_route.hops[i].kem_pk, route->hops[src_idx].kem_pk,
+               JUNQ_KEY_SIZE);
+        return_route.hops[i].kem_pk_len = JUNQ_KEY_SIZE;
+    }
+    return_route.hops[n - 1u].node_id = *local_id;
+    memcpy(return_route.hops[n - 1u].kem_pk, identity->kem_pk,
+           JUNQ_KEY_SIZE);
+    return_route.hops[n - 1u].kem_pk_len = JUNQ_KEY_SIZE;
+
+    status = junq_envelope_seal(
+        identity, identity, &return_policy, JUNQ_ENVELOPE_CONTROL, 0u,
+        circuit_id, JUNQ_CIRCUIT_ID_SIZE, now_ms, 0u, NULL, envelope,
+        sizeof(envelope), &envelope_len);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    return junq_onion_build(&return_route, &return_policy, envelope,
+                            envelope_len, NULL, out_cell);
+}
+
 junq_status junq_circuit_open(junq_client *client,
                              const junq_onion_route *route, uint64_t now_ms,
                              junq_circuit *out_circuit)
@@ -430,6 +486,7 @@ junq_status junq_circuit_open(junq_client *client,
     junq_circuit_cell cell_b;
     junq_circuit_cell *inner_cell = NULL;
     junq_circuit_cell *work = &cell_a;
+    junq_cell return_cell;
     junq_route_ticket ticket;
     const junq_node_id *local_id;
     uint8_t seed[JUNQ_BEACON_SEED_SIZE];
@@ -489,6 +546,13 @@ junq_status junq_circuit_open(junq_client *client,
     if (status != JUNQ_OK) {
         return status;
     }
+    memset(&return_cell, 0, sizeof(return_cell));
+    status = junq_client_build_return_ack(client, route,
+                                          out_circuit->circuit_id, now_ms,
+                                          &return_cell);
+    if (status != JUNQ_OK) {
+        return status;
+    }
 
     n = route->hop_count;
     for (idx = 0u; idx < n; idx++) {
@@ -520,12 +584,14 @@ junq_status junq_circuit_open(junq_client *client,
         junq_circuit_setup_header header;
         size_t ttl = n - idx;
         int with_ticket = (idx == 0u);
+        int with_return = (idx + 1u == n && return_cell.len != 0u);
         size_t base = 82u + ct_len;
         size_t ticket_off = base + 2u;
         size_t inner_off = ticket_off +
                            (with_ticket ? JUNQ_CIRCUIT_TICKET_SIZE : 0u);
         size_t inner_len = (inner_cell != NULL) ? inner_cell->len : 0u;
-        size_t plaintext_len = inner_off + inner_len;
+        size_t return_block = with_return ? (2u + return_cell.len) : 0u;
+        size_t plaintext_len = inner_off + inner_len + return_block;
         size_t cipher_len = plaintext_len + JUNQ_TAG_SIZE;
 
         if (plaintext_len > sizeof(plaintext) ||
@@ -540,13 +606,19 @@ junq_status junq_circuit_open(junq_client *client,
             memcpy(plaintext, route->hops[idx + 1u].node_id.bytes,
                    JUNQ_NODE_ID_SIZE);
             plaintext[32] = (uint8_t)(ttl - 1u);
-            plaintext[33] = with_ticket ? 1u : 0u;
-            memcpy(plaintext + 34u, local_id->bytes, JUNQ_NODE_ID_SIZE);
+            plaintext[33] = (uint8_t)((with_ticket ? 1u : 0u) |
+                                      (with_return ? 2u : 0u));
+            if (return_cell.len == 0u) {
+                memcpy(plaintext + 34u, local_id->bytes, JUNQ_NODE_ID_SIZE);
+            }
             memcpy(plaintext + 66u, cell_id[idx + 1u], JUNQ_CELL_ID_SIZE);
             memcpy(plaintext + 82u, kem_ct[idx + 1u], ct_len);
         } else {
-            plaintext[33] = with_ticket ? 1u : 0u;
-            memcpy(plaintext + 34u, local_id->bytes, JUNQ_NODE_ID_SIZE);
+            plaintext[33] = (uint8_t)((with_ticket ? 1u : 0u) |
+                                      (with_return ? 2u : 0u));
+            if (return_cell.len == 0u) {
+                memcpy(plaintext + 34u, local_id->bytes, JUNQ_NODE_ID_SIZE);
+            }
         }
         junq_client_wr16(plaintext + base, (uint16_t)inner_len);
         if (with_ticket) {
@@ -558,6 +630,12 @@ junq_status junq_circuit_open(junq_client *client,
         }
         if (inner_cell != NULL) {
             memcpy(plaintext + inner_off, inner_cell->bytes, inner_len);
+        }
+        if (with_return) {
+            junq_client_wr16(plaintext + inner_off + inner_len,
+                             (uint16_t)return_cell.len);
+            memcpy(plaintext + inner_off + inner_len + 2u,
+                   return_cell.bytes, return_cell.len);
         }
 
         memset(&header, 0, sizeof(header));

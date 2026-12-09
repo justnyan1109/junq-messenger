@@ -21,6 +21,8 @@ typedef struct junq_service_circuit {
     uint64_t expires_ms;
     uint8_t ttl;
     int final;
+    uint8_t return_cell[JUNQ_CELL_MAX_SIZE];
+    size_t return_len;
     int used;
 } junq_service_circuit;
 
@@ -342,7 +344,8 @@ static junq_service_circuit *junq_service_circuit_find(
 static void junq_service_circuit_store(
     junq_service *service, const uint8_t id[JUNQ_CIRCUIT_ID_SIZE],
     const junq_node_id *next_hop, const uint8_t key[JUNQ_KEY_SIZE],
-    uint8_t ttl, int final, uint64_t now_ms)
+    uint8_t ttl, int final, const uint8_t *return_cell, size_t return_len,
+    uint64_t now_ms)
 {
     junq_service_circuit *entry = junq_service_circuit_find(service, id,
                                                             now_ms);
@@ -369,6 +372,10 @@ static void junq_service_circuit_store(
     entry->expires_ms = now_ms + JUNQ_SERVICE_CIRCUIT_TTL_MS;
     entry->ttl = ttl;
     entry->final = final;
+    if (return_cell != NULL && return_len <= JUNQ_CELL_MAX_SIZE) {
+        memcpy(entry->return_cell, return_cell, return_len);
+        entry->return_len = return_len;
+    }
     entry->used = 1;
 }
 
@@ -693,6 +700,8 @@ static junq_status junq_service_circuit_setup(
     size_t ticket_off;
     size_t inner_off;
     uint16_t inner_len;
+    uint16_t return_len = 0u;
+    const uint8_t *return_cell = NULL;
     uint8_t flags;
     junq_node_id next_hop;
     uint8_t next_ttl;
@@ -760,12 +769,32 @@ static junq_status junq_service_circuit_setup(
     inner_len = junq_service_rd16(plaintext + base);
     inner_off = ticket_off +
                 ((flags & 1u) ? JUNQ_CIRCUIT_TICKET_SIZE : 0u);
-    if ((flags & ~1u) != 0u ||
+    if ((flags & ~3u) != 0u ||
         inner_off + (size_t)inner_len > plaintext_len) {
         junq_secure_zero(data_key, sizeof(data_key));
         junq_secure_zero(plaintext, sizeof(plaintext));
         service->stats.circuit_drops++;
         return JUNQ_ERR_INVALID;
+    }
+    if ((flags & 2u) != 0u) {
+        size_t return_off = inner_off + inner_len;
+
+        if (!junq_node_id_is_zero(&next_hop) ||
+            return_off + 2u > plaintext_len) {
+            junq_secure_zero(data_key, sizeof(data_key));
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            service->stats.circuit_drops++;
+            return JUNQ_ERR_INVALID;
+        }
+        return_len = junq_service_rd16(plaintext + return_off);
+        if (return_off + 2u + (size_t)return_len > plaintext_len ||
+            return_len > JUNQ_CELL_MAX_SIZE) {
+            junq_secure_zero(data_key, sizeof(data_key));
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            service->stats.circuit_drops++;
+            return JUNQ_ERR_INVALID;
+        }
+        return_cell = plaintext + return_off + 2u;
     }
     if (service->trusted_entry.enabled) {
         if (!junq_node_id_equal(src, &service->trusted_entry.node_id) ||
@@ -817,7 +846,8 @@ static junq_status junq_service_circuit_setup(
     }
     junq_service_circuit_store(service, header.circuit_id, &next_hop, data_key,
                                next_ttl,
-                               junq_node_id_is_zero(&next_hop), now_ms);
+                               junq_node_id_is_zero(&next_hop), return_cell,
+                               return_len, now_ms);
     service->stats.circuit_setups++;
     junq_secure_zero(data_key, sizeof(data_key));
     if (junq_node_id_is_zero(&next_hop)) {
@@ -829,6 +859,15 @@ static junq_status junq_service_circuit_setup(
             return JUNQ_ERR_TTL;
         }
         memcpy(client_id.bytes, plaintext + 34u, JUNQ_NODE_ID_SIZE);
+        if (return_cell != NULL && return_len != 0u) {
+            status = junq_transport_send(service->transport, src,
+                                         JUNQ_CHANNEL_CELL, return_cell,
+                                         return_len);
+            if (status == JUNQ_OK) {
+                junq_secure_zero(plaintext, sizeof(plaintext));
+                return JUNQ_OK;
+            }
+        }
         if (!junq_node_id_is_zero(&client_id)) {
             uint8_t ready[JUNQ_CIRCUIT_READY_SIZE];
 

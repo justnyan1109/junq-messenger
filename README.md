@@ -65,7 +65,8 @@ jnet даёт:
   добивка cover до `batch_min`;
 - stateful circuit: setup через 3 relay, один Argon2id, затем data/cover
   по `circuit_id` без per-cell KEM/PoW; cover на circuit неотличим от DATA
-  на relay; есть `CIRCUIT_READY` ACK, close и signed hop admission;
+  на relay; есть onion-native `CIRCUIT_READY` ACK, close и signed hop
+  admission;
 - service descriptors: self-signed node/roles/sign/kem, direct + forwarded
   gossip по control-каналу, peer allow-list из конфига, кэш и
   descriptor-based admission (admission использует только direct
@@ -161,8 +162,9 @@ ctest --test-dir build --output-on-failure
 - Stateless cover не платит Argon2id, поэтому входной relay может отличить
   его по отсутствию тикета; circuit cover идёт как обычная data-ячейка и
   этого недостатка не имеет.
-- Circuit setup ACK есть, но автоматического retry нет; при отсутствии
-  ready нужно открыть circuit заново.
+- Circuit setup ACK теперь идёт onion-путём обратно к клиенту; прямой
+  `CIRCUIT_READY` остался legacy fallback. Автоматического retry нет; при
+  отсутствии ready нужно открыть circuit заново.
 - Forwarded descriptors — discovery-only; admission требует direct
   descriptor или static trusted entry.
 - Peer allow-list задаётся конфигом, но остаётся статическим;
@@ -170,7 +172,6 @@ ctest --test-dir build --output-on-failure
   descriptor self-asserted.
 - Static `trusted_entry` остаётся fallback-конфигом.
 - Circuit живёт 60 s; close есть, rekey — только через новый circuit.
-- ACK идёт напрямую финальный relay → клиент, не через onion.
 - При `cover_enabled` batching держит `batch_max <= batch_min`, чтобы за
   tick уходило ровно `batch_min` ячеек без всплесков от real-трафика.
 - Публичный cover-шум смешивается в entropy pool beacon'а, но security

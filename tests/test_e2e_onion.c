@@ -28,8 +28,11 @@ typedef struct seed_net {
 
 typedef struct circuit_ready_ctx {
     junq_circuit *circuit;
+    junq_identity identity;
     junq_node_id final_hop;
     int ready;
+    int direct_ready;
+    int onion_ready;
 } circuit_ready_ctx;
 
 static void on_circuit_ready(void *ctx, const junq_node_id *src,
@@ -46,6 +49,37 @@ static void on_circuit_ready(void *ctx, const junq_node_id *src,
     }
     ready->circuit->ready = 1;
     ready->ready = 1;
+    ready->direct_ready = 1;
+}
+
+static void on_ack_envelope(void *ctx, const junq_node_id *prev_hop,
+                            const uint8_t *envelope, size_t len,
+                            uint64_t now_ms)
+{
+    circuit_ready_ctx *ready = (circuit_ready_ctx *)ctx;
+    junq_envelope_info info;
+    uint8_t payload[JUNQ_CIRCUIT_ID_SIZE];
+    size_t payload_len = 0u;
+
+    (void)prev_hop;
+    if (ready == NULL || ready->circuit == NULL || envelope == NULL ||
+        len == 0u) {
+        return;
+    }
+    if (junq_envelope_open(&ready->identity, &ready->identity, envelope, len,
+                           now_ms, payload, sizeof(payload), &payload_len,
+                           &info) != JUNQ_OK) {
+        return;
+    }
+    if (info.type != JUNQ_ENVELOPE_CONTROL ||
+        payload_len != JUNQ_CIRCUIT_ID_SIZE ||
+        memcmp(payload, ready->circuit->circuit_id,
+               JUNQ_CIRCUIT_ID_SIZE) != 0) {
+        return;
+    }
+    ready->circuit->ready = 1;
+    ready->ready = 1;
+    ready->onion_ready = 1;
 }
 
 typedef struct recipient_ctx_t {
@@ -247,6 +281,7 @@ int main(void)
     recipient_ctx.recipient = recipient;
     recipient_ctx.sender = identities[IDX_A];
     circuit_ready.final_hop = ids[IDX_R3];
+    circuit_ready.identity = identities[IDX_A];
 
     for (i = 0u; i < NODE_COUNT; i++) {
         junq_service_config service_config;
@@ -283,6 +318,7 @@ int main(void)
             service_config.ctx = &recipient_ctx;
         } else if (i == IDX_A) {
             service_config.on_circuit_ready = on_circuit_ready;
+            service_config.on_envelope = on_ack_envelope;
             service_config.ctx = &circuit_ready;
         }
         services[i] = junq_service_new(&service_config);
@@ -631,6 +667,8 @@ int main(void)
         pump_rounds(&seed, 3200u, 50u);
         JUNQ_TEST_CHECK_EQ(junq_circuit_is_ready(&circuit), 1);
         JUNQ_TEST_CHECK_EQ(circuit_ready.ready, 1);
+        JUNQ_TEST_CHECK_EQ(circuit_ready.onion_ready, 1);
+        JUNQ_TEST_CHECK_EQ(circuit_ready.direct_ready, 0);
         JUNQ_TEST_CHECK_EQ(junq_circuit_send(
                                client, &circuit, &recipient,
                                (const uint8_t *)batch_message,

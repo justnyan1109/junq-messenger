@@ -547,8 +547,11 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
   Argon2id ticket, relay хранят `{circuit_id, next_hop, data_key, expiry}`;
   data/cover идут по `circuit_id` + seq, без KEM ct и без тикета. Circuit
   cover финальный service дропает так же, как stateless cover.
-- setup ACK: финальный relay отправляет `CIRCUIT_READY` напрямую клиенту;
-  service callback `on_circuit_ready` ставит `circuit.ready=1`.
+- setup ACK: клиент кладёт в последний setup-слой обратный onion
+  `R(n-1) → … → R1 → client` с control-envelope. Финальный relay шлёт
+  её предыдущему relay, и ACK приходит клиенту onion-путём; service
+  callback `on_circuit_ready`/`on_envelope` ставит `circuit.ready=1`.
+  Прямой `CIRCUIT_READY` остаётся fallback для setup без return-блока.
 - signed hop admission: каждый relay после проверки setup подписывает
   admission следующему hop; следующий relay проверяет его по descriptor
   predecessor'а (или по static pinned key, если descriptor ещё нет).
@@ -579,15 +582,17 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
   descriptor self-asserted;
 - static `trusted_entry` остаётся как fallback, но в e2e используется
   descriptor-based admission;
-- ACK идёт напрямую финальный relay → клиент, не через onion;
+- ACK идёт onion-путём, если клиент прислал return-блок; прямой
+  `CIRCUIT_READY` — только legacy fallback;
 - circuit живёт 60 s; close есть, rekey — через новый circuit;
 - circuit cover неотличим от DATA на relay, но глобальный наблюдатель всё
   ещё видит объём/тайминг.
 
 Дальше:
 
-1. Транзитивный descriptor gossip + trust/allow-list политика.
-2. Onion-native ACK и rekey/ротация circuit.
+1. Rekey/ротация circuit.
+2. Транзитивный descriptor trust-policy уже есть — следующий шаг
+   репутация/динамическая политика.
 3. Более сильная неотличимость объёма/тайминга и sender/recipient
    metadata.
 
