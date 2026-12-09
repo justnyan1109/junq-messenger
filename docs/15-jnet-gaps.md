@@ -78,16 +78,14 @@ set(JNET_WARNINGS_AS_ERRORS ON CACHE BOOL "" FORCE)
 До G1 статус: **не проверено**. Это не заявка на новый API, а чек-лист
 сверки.
 
-## G5. Git отсутствует в окружении
+## G5. Git отсутствует в Windows PATH (решено через WSL)
 
-`git` не найден в PATH (ни в Windows, ни в `C:\msys64\mingw64\bin`, ни в
-`C:\msys64\usr\bin`). Поэтому:
+`git` не найден в Windows PATH (ни в `C:\msys64\mingw64\bin`, ни в
+`C:\msys64\usr\bin`), но доступен в WSL: `/usr/bin/git` 2.53.0.
 
-- `git init` и initial commit в этом проходе невозможны;
-- атомарные коммиты по этапам не созданы.
-
-Это не gap jnet, а gap окружения. Решение: установить git (MSYS2
-`pacman -S git` или Git for Windows) и выполнить коммиты после этого.
+Решение: репозиторий инициализирован и закоммичен через WSL. Для удобной
+работы из Windows позже можно поставить Git for Windows или
+`pacman -S git` в MSYS2. Это не gap jnet, а особенность окружения.
 
 ## G6. Clang не проверен
 

@@ -26,7 +26,7 @@
 | Ninja | есть в mingw64/bin | ок |
 | OpenSSL | заголовки в `C:\msys64\mingw64\include\openssl` | примитивы доступны |
 | `third_party/jnet` | **отсутствует** | этап 3 (jnet adapter) заблокирован |
-| git | **не установлен в PATH** | initial commit сделать нельзя |
+| git | нет в Windows PATH; есть в WSL 2.53 | репозиторий инициализирован через WSL |
 | WSL | Ubuntu, GCC 15.2 | Linux-сборка и ASan проверены |
 
 `C:\Users\just\jnet` не читался и не изменялся: это прямо запрещено
