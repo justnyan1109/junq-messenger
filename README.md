@@ -90,6 +90,14 @@ powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 Скрипты используют CMake presets `debug` / `release`: настраивают,
 собирают и запускают `ctest`.
 
+## Требования
+
+- CMake >= 3.21, Ninja, компилятор C17.
+- OpenSSL >= 3.5 с включёнными ML-DSA-65 и ML-KEM-768. OpenSSL 4.x тоже
+  подходит. Без PQ-провайдера identity/envelope не создаются.
+- Windows: MSYS2 `mingw64`; Linux: GCC/Clang + OpenSSL dev.
+- jnet подтягивается submodule; отдельно ставить не нужно.
+
 ## Сборка и тесты вручную
 
 Linux / WSL:
