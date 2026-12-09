@@ -174,7 +174,8 @@ junq_status junq_service_on_cell(junq_service *service,
         return JUNQ_ERR_INVALID;
     }
     if (service->beacon != NULL) {
-        (void)junq_beacon_mix_entropy(service->beacon, data, len, now_ms);
+        (void)junq_beacon_mix_entropy_sampled(service->beacon, data, len,
+                                              now_ms);
     }
     service->stats.cells_rx++;
 

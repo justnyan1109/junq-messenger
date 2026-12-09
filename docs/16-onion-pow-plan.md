@@ -543,7 +543,9 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
   копятся в bounded queue, tick отправляет до `batch_max` и добивает cover
   до `batch_min`.
 - cover/data/control наблюдения смешиваются в entropy pool beacon'а;
-  reveal следующей эпохи зависит от pool и секретного random.
+  cover/data — через секретное сэмплирование (`entropy_sample_bits`,
+  default 3 = ~1/8), control — полностью. Reveal следующей эпохи зависит
+  от pool и секретного random.
 
 Ограничения:
 

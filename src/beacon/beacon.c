@@ -33,6 +33,8 @@ struct junq_beacon {
     uint8_t own_commit[JUNQ_BEACON_SEED_SIZE];
     uint8_t seed_prev[JUNQ_BEACON_SEED_SIZE];
     uint8_t entropy_pool[JUNQ_HASH_SIZE];
+    uint8_t entropy_sample_key[JUNQ_KEY_SIZE];
+    uint8_t entropy_sample_bits;
     junq_beacon_participant participants[JUNQ_BEACON_MAX_PARTICIPANTS];
     size_t participant_count;
     junq_beacon_seed_entry ring[JUNQ_BEACON_EPOCH_RING];
@@ -355,6 +357,7 @@ junq_status junq_beacon_config_default(const junq_node_id *node_id,
     out->epoch_ms = JUNQ_BEACON_DEFAULT_EPOCH_MS;
     out->threshold = JUNQ_BEACON_DEFAULT_THRESHOLD;
     out->max_participants = JUNQ_BEACON_MAX_PARTICIPANTS;
+    out->entropy_sample_bits = 3u;
     return JUNQ_OK;
 }
 
@@ -367,7 +370,8 @@ junq_beacon *junq_beacon_new(const junq_beacon_config *config,
         config->epoch_ms < 100u || config->max_participants == 0u ||
         config->max_participants > JUNQ_BEACON_MAX_PARTICIPANTS ||
         config->threshold == 0u ||
-        config->threshold > config->max_participants) {
+        config->threshold > config->max_participants ||
+        config->entropy_sample_bits > 8u) {
         return NULL;
     }
     if (junq_crypto_init() != JUNQ_OK) {
@@ -383,6 +387,13 @@ junq_beacon *junq_beacon_new(const junq_beacon_config *config,
     beacon->max_participants = config->max_participants;
     beacon->broadcast = broadcast;
     beacon->ctx = ctx;
+    beacon->entropy_sample_bits = (uint8_t)config->entropy_sample_bits;
+    if (junq_random(beacon->entropy_sample_key,
+                    sizeof(beacon->entropy_sample_key)) != JUNQ_OK) {
+        junq_secure_zero(beacon, sizeof(*beacon));
+        free(beacon);
+        return NULL;
+    }
     return beacon;
 }
 
@@ -638,6 +649,50 @@ junq_status junq_beacon_mix_entropy(junq_beacon *beacon, const void *data,
     junq_secure_zero(data_hash, sizeof(data_hash));
     junq_secure_zero(input, sizeof(input));
     return status;
+}
+
+junq_status junq_beacon_mix_entropy_sampled(junq_beacon *beacon,
+                                            const void *data, size_t len,
+                                            uint64_t now_ms)
+{
+    static const uint8_t domain[] = "junq-beacon-sample-v1";
+    uint8_t data_hash[JUNQ_HASH_SIZE];
+    uint8_t sample_hash[JUNQ_HASH_SIZE];
+    uint8_t input[sizeof(domain) - 1u + JUNQ_KEY_SIZE + JUNQ_HASH_SIZE + 8u];
+    size_t pos = 0u;
+    uint8_t mask;
+    junq_status status;
+
+    if (beacon == NULL || (data == NULL && len != 0u)) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (beacon->entropy_sample_bits == 0u) {
+        return junq_beacon_mix_entropy(beacon, data, len, now_ms);
+    }
+    status = junq_sha256((const uint8_t *)data, len, data_hash);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    memcpy(input + pos, domain, sizeof(domain) - 1u);
+    pos += sizeof(domain) - 1u;
+    memcpy(input + pos, beacon->entropy_sample_key, JUNQ_KEY_SIZE);
+    pos += JUNQ_KEY_SIZE;
+    memcpy(input + pos, data_hash, JUNQ_HASH_SIZE);
+    pos += JUNQ_HASH_SIZE;
+    junq_beacon_wr64(input + pos, now_ms);
+    status = junq_sha256(input, sizeof(input), sample_hash);
+    junq_secure_zero(data_hash, sizeof(data_hash));
+    junq_secure_zero(input, sizeof(input));
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    mask = (uint8_t)((1u << beacon->entropy_sample_bits) - 1u);
+    if ((sample_hash[0] & mask) != 0u) {
+        junq_secure_zero(sample_hash, sizeof(sample_hash));
+        return JUNQ_OK;
+    }
+    junq_secure_zero(sample_hash, sizeof(sample_hash));
+    return junq_beacon_mix_entropy(beacon, data, len, now_ms);
 }
 
 junq_status junq_beacon_entropy_digest(const junq_beacon *beacon,

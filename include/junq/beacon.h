@@ -24,6 +24,11 @@ typedef struct junq_beacon_config {
     uint64_t epoch_ms;
     uint32_t threshold;
     uint32_t max_participants;
+    /*
+     * Cover/data entropy sampling: 0 = mix every observation, N = mix about
+     * 2^-N of them using a secret per-beacon key. 3 (1/8) is a good default.
+     */
+    uint32_t entropy_sample_bits;
 } junq_beacon_config;
 
 /*
@@ -105,6 +110,16 @@ uint64_t junq_beacon_current_epoch(const junq_beacon *beacon);
  */
 junq_status junq_beacon_mix_entropy(junq_beacon *beacon, const void *data,
                                     size_t len, uint64_t now_ms);
+
+/*
+ * Like mix_entropy, but only about 2^-sample_bits observations are mixed.
+ * The sampling key is secret, so an outside sender cannot deterministically
+ * force a particular observation into the pool. Control messages should use
+ * the non-sampled function.
+ */
+junq_status junq_beacon_mix_entropy_sampled(junq_beacon *beacon,
+                                            const void *data, size_t len,
+                                            uint64_t now_ms);
 
 /* Diagnostic/test view of the current 32-byte pool. */
 junq_status junq_beacon_entropy_digest(const junq_beacon *beacon,

@@ -63,7 +63,8 @@ jnet даёт:
   финальный узел дропает, метрика `cover_drops`;
 - batching: real cells в bounded queue, отправка пачкой по interval и
   добивка cover до `batch_min`;
-- cover/data наблюдения смешиваются в entropy pool seed-генератора;
+- cover/data наблюдения смешиваются в entropy pool seed-генератора через
+  секретное сэмплирование (по умолчанию ~1/8), control — полностью;
 - 17 тестов, `ctest` зелёный; A—B—C на jnet loopback TCP.
 
 Пока не сделано: CLI-демо 3 ноды + 2 клиента поверх jnet, подписанные
