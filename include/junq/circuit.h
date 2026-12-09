@@ -25,6 +25,7 @@ typedef struct junq_circuit {
     uint8_t data_key[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_KEY_SIZE];
     uint64_t expires_ms;
     uint64_t next_seq;
+    uint32_t key_generation;
     int active;
     int ready;
 } junq_circuit;
@@ -50,6 +51,15 @@ junq_status junq_circuit_send_cover(junq_client *client,
 
 /* Best-effort circuit teardown; relays drop their state hop by hop. */
 junq_status junq_circuit_close(junq_client *client, junq_circuit *circuit,
+                               uint64_t now_ms);
+
+/*
+ * Rotates per-hop data keys. Sends one KEM-based rekey cell per hop over the
+ * existing circuit (no extra PoW), then switches the client to the new keys.
+ * Relays keep the previous key for a short grace window so in-flight cells
+ * still open. There is no rekey ACK/retry in v0.
+ */
+junq_status junq_circuit_rekey(junq_client *client, junq_circuit *circuit,
                                uint64_t now_ms);
 
 /* 1 after the final relay's CIRCUIT_READY has been observed. */

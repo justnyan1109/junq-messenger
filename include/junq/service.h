@@ -33,6 +33,7 @@ typedef struct junq_service_stats {
     uint64_t circuit_cells;
     uint64_t circuit_closes;
     uint64_t circuit_drops;
+    uint64_t circuit_rekeys;
     uint64_t descriptors;
 } junq_service_stats;
 

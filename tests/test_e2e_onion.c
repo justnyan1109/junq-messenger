@@ -698,13 +698,37 @@ int main(void)
             JUNQ_TEST_CHECK(r3 != NULL && r3->circuit_cells >= 1u);
         }
 
-        JUNQ_TEST_CHECK_EQ(junq_circuit_close(client, &circuit, 3200u),
+        /* Rotate all hop keys, then keep using the same circuit. */
+        {
+            const junq_service_stats *r1 =
+                junq_service_stats_get(services[IDX_R1]);
+            const junq_service_stats *r2 =
+                junq_service_stats_get(services[IDX_R2]);
+
+            JUNQ_TEST_CHECK_EQ(junq_circuit_rekey(client, &circuit, 3400u),
+                               JUNQ_OK);
+            JUNQ_TEST_CHECK_EQ(circuit.key_generation, 3u);
+            pump_rounds(&seed, 3400u, 50u);
+            JUNQ_TEST_CHECK(r1 != NULL && r1->circuit_rekeys >= 1u);
+            JUNQ_TEST_CHECK(r2 != NULL && r2->circuit_rekeys >= 1u);
+            JUNQ_TEST_CHECK(r3 != NULL && r3->circuit_rekeys >= 1u);
+            JUNQ_TEST_CHECK_EQ(junq_circuit_send(
+                                   client, &circuit, &recipient,
+                                   (const uint8_t *)batch_message,
+                                   sizeof(batch_message) - 1u, 3400u),
+                               JUNQ_OK);
+            pump_until(&seed, 3400u, &recipient_ctx.count, 8u, 200u);
+            JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 8u);
+            JUNQ_TEST_CHECK_EQ(recipient_ctx.last_status, JUNQ_OK);
+        }
+
+        JUNQ_TEST_CHECK_EQ(junq_circuit_close(client, &circuit, 3500u),
                            JUNQ_OK);
-        pump_rounds(&seed, 3200u, 50u);
+        pump_rounds(&seed, 3500u, 50u);
         JUNQ_TEST_CHECK_EQ(junq_circuit_send(
                                client, &circuit, &recipient,
                                (const uint8_t *)batch_message,
-                               sizeof(batch_message) - 1u, 3200u),
+                               sizeof(batch_message) - 1u, 3500u),
                            JUNQ_ERR_INVALID);
         {
             const junq_service_stats *r1 =

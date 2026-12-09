@@ -65,8 +65,8 @@ jnet даёт:
   добивка cover до `batch_min`;
 - stateful circuit: setup через 3 relay, один Argon2id, затем data/cover
   по `circuit_id` без per-cell KEM/PoW; cover на circuit неотличим от DATA
-  на relay; есть onion-native `CIRCUIT_READY` ACK, close и signed hop
-  admission;
+  на relay; есть onion-native `CIRCUIT_READY` ACK, close, signed hop
+  admission и per-hop rekey без нового PoW;
 - service descriptors: self-signed node/roles/sign/kem, direct + forwarded
   gossip по control-каналу, peer allow-list из конфига, кэш и
   descriptor-based admission (admission использует только direct
@@ -171,7 +171,9 @@ ctest --test-dir build --output-on-failure
   Sybil/репутация/динамическая trust-policy пока не решены. Роли в
   descriptor self-asserted.
 - Static `trusted_entry` остаётся fallback-конфигом.
-- Circuit живёт 60 s; close есть, rekey — только через новый circuit.
+- Circuit живёт 60 s; close есть. `junq_circuit_rekey` вращает per-hop
+  ключи без нового PoW, но без ACK/retry; частичный сбой требует нового
+  circuit.
 - При `cover_enabled` batching держит `batch_max <= batch_min`, чтобы за
   tick уходило ровно `batch_min` ячеек без всплесков от real-трафика.
 - Публичный cover-шум смешивается в entropy pool beacon'а, но security

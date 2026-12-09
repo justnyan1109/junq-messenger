@@ -18,6 +18,13 @@
 #define JUNQ_CIRCUIT_DATA_OFF_TTL 31u
 #define JUNQ_CIRCUIT_DATA_OFF_CIPHER_LEN 32u
 
+#define JUNQ_CIRCUIT_REKEY_OFF_VERSION 4u
+#define JUNQ_CIRCUIT_REKEY_OFF_ALG 5u
+#define JUNQ_CIRCUIT_REKEY_OFF_RESERVED 6u
+#define JUNQ_CIRCUIT_REKEY_OFF_CELL_ID 8u
+#define JUNQ_CIRCUIT_REKEY_OFF_KEM_CT_LEN 24u
+#define JUNQ_CIRCUIT_REKEY_OFF_KEM_CT 26u
+
 static void junq_circuit_wr16(uint8_t *out, uint16_t value)
 {
     out[0] = (uint8_t)(value >> 8);
@@ -514,5 +521,66 @@ junq_status junq_circuit_data_nonce(
     }
     memcpy(nonce, hash, JUNQ_NONCE_SIZE);
     junq_secure_zero(hash, sizeof(hash));
+    return JUNQ_OK;
+}
+
+junq_status junq_circuit_rekey_encode(
+    junq_kem_alg alg, const uint8_t cell_id[JUNQ_CELL_ID_SIZE],
+    const uint8_t *kem_ct, size_t kem_ct_len,
+    uint8_t out[JUNQ_CIRCUIT_REKEY_MAX_SIZE], size_t *out_len)
+{
+    size_t ct_len = junq_kem_ciphertext_size(alg);
+
+    if (cell_id == NULL || kem_ct == NULL || out == NULL ||
+        out_len == NULL || ct_len == 0u || kem_ct_len != ct_len) {
+        return JUNQ_ERR_INVALID;
+    }
+    memset(out, 0, JUNQ_CIRCUIT_REKEY_COMMON);
+    out[0] = 'J';
+    out[1] = 'R';
+    out[2] = 'K';
+    out[3] = '1';
+    out[JUNQ_CIRCUIT_REKEY_OFF_VERSION] = JUNQ_CIRCUIT_VERSION;
+    out[JUNQ_CIRCUIT_REKEY_OFF_ALG] = (uint8_t)alg;
+    memcpy(out + JUNQ_CIRCUIT_REKEY_OFF_CELL_ID, cell_id,
+           JUNQ_CELL_ID_SIZE);
+    junq_circuit_wr16(out + JUNQ_CIRCUIT_REKEY_OFF_KEM_CT_LEN,
+                      (uint16_t)ct_len);
+    memcpy(out + JUNQ_CIRCUIT_REKEY_OFF_KEM_CT, kem_ct, ct_len);
+    *out_len = JUNQ_CIRCUIT_REKEY_COMMON + ct_len;
+    return JUNQ_OK;
+}
+
+junq_status junq_circuit_rekey_parse(
+    const uint8_t *data, size_t len, junq_kem_alg *alg,
+    uint8_t cell_id[JUNQ_CELL_ID_SIZE], const uint8_t **kem_ct,
+    size_t *kem_ct_len)
+{
+    junq_kem_alg parsed_alg;
+    size_t ct_len;
+    uint16_t wire_ct_len;
+
+    if (data == NULL || alg == NULL || cell_id == NULL || kem_ct == NULL ||
+        kem_ct_len == NULL || len < JUNQ_CIRCUIT_REKEY_COMMON ||
+        data[0] != 'J' || data[1] != 'R' || data[2] != 'K' ||
+        data[3] != '1' ||
+        data[JUNQ_CIRCUIT_REKEY_OFF_VERSION] != JUNQ_CIRCUIT_VERSION ||
+        data[JUNQ_CIRCUIT_REKEY_OFF_RESERVED] != 0u ||
+        data[JUNQ_CIRCUIT_REKEY_OFF_RESERVED + 1u] != 0u) {
+        return JUNQ_ERR_INVALID;
+    }
+    parsed_alg = (junq_kem_alg)data[JUNQ_CIRCUIT_REKEY_OFF_ALG];
+    ct_len = junq_kem_ciphertext_size(parsed_alg);
+    wire_ct_len = junq_circuit_rd16(
+        data + JUNQ_CIRCUIT_REKEY_OFF_KEM_CT_LEN);
+    if (ct_len == 0u || wire_ct_len != ct_len ||
+        len != JUNQ_CIRCUIT_REKEY_COMMON + ct_len) {
+        return JUNQ_ERR_INVALID;
+    }
+    *alg = parsed_alg;
+    memcpy(cell_id, data + JUNQ_CIRCUIT_REKEY_OFF_CELL_ID,
+           JUNQ_CELL_ID_SIZE);
+    *kem_ct = data + JUNQ_CIRCUIT_REKEY_OFF_KEM_CT;
+    *kem_ct_len = ct_len;
     return JUNQ_OK;
 }

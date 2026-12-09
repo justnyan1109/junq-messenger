@@ -101,6 +101,7 @@ if(JUNQ_BUILD_TESTS)
         tests/test_roles.c
         tests/test_descriptor.c
         tests/test_service_policy.c
+        tests/test_circuit_wire.c
         tests/test_loopback.c
         tests/test_crypto.c
         tests/test_identity.c
@@ -117,6 +118,8 @@ if(JUNQ_BUILD_TESTS)
         get_filename_component(test_name "${test_source}" NAME_WE)
         add_executable(${test_name} ${test_source})
         target_link_libraries(${test_name} PRIVATE junq_core)
+        target_include_directories(${test_name}
+            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
         junq_set_warnings(${test_name})
         add_test(NAME ${test_name} COMMAND ${test_name})
     endforeach()

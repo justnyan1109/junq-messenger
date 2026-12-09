@@ -24,6 +24,10 @@
     (4u + 1u + JUNQ_CIRCUIT_ID_SIZE + JUNQ_NODE_ID_SIZE + 8u + \
      JUNQ_HYBRID_SIGNATURE_SIZE)
 #define JUNQ_CIRCUIT_DATA_FLAG_CLOSE 1u
+#define JUNQ_CIRCUIT_DATA_FLAG_REKEY 2u
+#define JUNQ_CIRCUIT_REKEY_COMMON 26u
+#define JUNQ_CIRCUIT_REKEY_MAX_SIZE \
+    (JUNQ_CIRCUIT_REKEY_COMMON + JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE)
 
 #define JUNQ_CIRCUIT_SETUP_MAGIC0 'J'
 #define JUNQ_CIRCUIT_SETUP_MAGIC1 'C'
@@ -102,6 +106,15 @@ junq_status junq_circuit_derive_data_key(
 junq_status junq_circuit_data_nonce(
     const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t seq,
     uint8_t nonce[JUNQ_NONCE_SIZE]);
+
+junq_status junq_circuit_rekey_encode(
+    junq_kem_alg alg, const uint8_t cell_id[JUNQ_CELL_ID_SIZE],
+    const uint8_t *kem_ct, size_t kem_ct_len,
+    uint8_t out[JUNQ_CIRCUIT_REKEY_MAX_SIZE], size_t *out_len);
+junq_status junq_circuit_rekey_parse(
+    const uint8_t *data, size_t len, junq_kem_alg *alg,
+    uint8_t cell_id[JUNQ_CELL_ID_SIZE], const uint8_t **kem_ct,
+    size_t *kem_ct_len);
 
 junq_status junq_circuit_ready_encode(
     const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint8_t status,

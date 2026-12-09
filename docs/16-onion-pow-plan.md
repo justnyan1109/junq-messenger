@@ -565,6 +565,10 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
   отбрасываются; forwarded не может понизить direct descriptor.
 - политика грузится из `junq_config`: `trust.require_peer_policy`,
   `trust.allow_transitive`, `trust.peer.N = <64 hex>:relay,storage,...`.
+- `junq_circuit_rekey` вращает per-hop data keys без нового PoW: на каждый
+  hop уходит отдельная REKEY-ячейка (KEM ct на onion pk этого relay),
+  relay ставит новый ключ и держит предыдущий grace-окно, чтобы
+  in-flight data ещё открывалась.
 - `junq_circuit_close` шлёт close-ячейку, relay снимают state hop by hop.
 - cover/data/control наблюдения смешиваются в entropy pool beacon'а;
   cover/data — через секретное сэмплирование (`entropy_sample_bits`,
@@ -584,13 +588,15 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
   descriptor-based admission;
 - ACK идёт onion-путём, если клиент прислал return-блок; прямой
   `CIRCUIT_READY` — только legacy fallback;
-- circuit живёт 60 s; close есть, rekey — через новый circuit;
+- circuit живёт 60 s; close есть. Rekey вращает только ключи, не
+  `circuit_id` и не срок; ACK/retry для rekey нет, частичный сбой
+  оставляет circuit в смешанном состоянии (нужен новый circuit);
 - circuit cover неотличим от DATA на relay, но глобальный наблюдатель всё
   ещё видит объём/тайминг.
 
 Дальше:
 
-1. Rekey/ротация circuit.
+1. Rekey ACK/retry и автоматическая ротация по таймеру.
 2. Транзитивный descriptor trust-policy уже есть — следующий шаг
    репутация/динамическая политика.
 3. Более сильная неотличимость объёма/тайминга и sender/recipient
