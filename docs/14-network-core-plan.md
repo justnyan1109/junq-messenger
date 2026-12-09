@@ -25,7 +25,7 @@
 | CMake | 4.5.1 | ок |
 | Ninja | есть в mingw64/bin | ок |
 | OpenSSL | заголовки в `C:\msys64\mingw64\include\openssl` | примитивы доступны |
-| `third_party/jnet` | снапшот `3d9b01b`, 9.1 MB, read-only | этап 3 разблокирован |
+| `third_party/jnet` | submodule `3d9b01b`, read-only | recursive clone |
 | git | нет в Windows PATH; есть в WSL 2.53 | репозиторий инициализирован через WSL |
 | WSL | Ubuntu, GCC 15.2 | Linux-сборка и ASan проверены |
 

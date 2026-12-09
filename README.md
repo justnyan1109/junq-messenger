@@ -47,8 +47,8 @@ jnet даёт:
 - транспортный интерфейс, loopback-адаптер и адаптер jnet с ограниченными
   очередями, защитой от реентера и явными ошибками (`NO_ROUTE`, `AGAIN`,
   `LIMIT`, `BUSY`);
-- jnet подключён как read-only снапшот `third_party/jnet` (коммит
-  `3d9b01b`), тесты jnet/tools отключены;
+- jnet подключён как submodule `third_party/jnet` (коммит `3d9b01b`),
+  тесты jnet/tools отключены; `git clone --recursive` подтягивает его;
 - проверен A—B—C на loopback TCP: channel payload A→C через B, карта
   содержит все три узла;
 - бинарники `junq-node`, `junq-client`, `junqctl` собираются и отвечают на
@@ -60,9 +60,45 @@ PoW-оплата onion-маршрута. План и ограничения —
 [`docs/16-onion-pow-plan.md`](docs/16-onion-pow-plan.md). Текущий статус
 jnet-сверки — [`docs/15-jnet-gaps.md`](docs/15-jnet-gaps.md).
 
-## Сборка и тесты
+## Быстрый старт
+
+jnet подключён как git submodule. Клонируйте рекурсивно:
+
+```sh
+git clone --recursive https://github.com/justnyan1109/junq-messenger.git
+cd junq-messenger
+```
+
+Если клонировали без `--recursive`:
+
+```sh
+git submodule update --init --recursive
+```
+
+Сборка одной командой:
+
+```sh
+./scripts/build.sh          # Linux / WSL / MSYS2 bash
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+```
+
+Скрипты используют CMake presets `debug` / `release`: настраивают,
+собирают и запускают `ctest`.
+
+## Сборка и тесты вручную
 
 Linux / WSL:
+
+```sh
+cmake --preset debug
+cmake --build --preset debug
+ctest --preset debug
+```
+
+Или без presets:
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \

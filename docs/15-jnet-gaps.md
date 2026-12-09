@@ -7,9 +7,11 @@
 
 **Было:** `third_party/jnet` отсутствовал.
 
-**Сейчас:** снапшот скопирован из `C:\Users\just\jnet` через
-`git archive`, коммит `3d9b01b48faa6d64884a3f3a390898dc924c4727`.
-Каталог read-only, без `.git`, не содержит внутренностей jnet в `junq`.
+**Сейчас:** jnet подключён как git submodule
+`https://github.com/justnyan1109/jnet`, закреплён на коммите
+`3d9b01b48faa6d64884a3f3a390898dc924c4727`. `git clone --recursive`
+подтягивает его автоматически. Каталог read-only: изменения идут в
+отдельный репозиторий jnet.
 
 **Проверено:** `include/jnet/node.h`, `session.h`, `identity_file.h`,
 `reactor.h`, `route.h`, `crypto.h`; CMake-target называется `jnet`
