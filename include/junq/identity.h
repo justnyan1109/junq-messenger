@@ -19,17 +19,17 @@ extern "C" {
  * not a new trust mechanism.
  */
 typedef struct junq_identity {
-    uint8_t sign_pk[JUNQ_KEY_SIZE];
+    uint8_t sign_pk[JUNQ_HYBRID_SIGN_PUBLIC_SIZE];
     size_t sign_pk_len;
-    uint8_t sign_sk[JUNQ_KEY_SIZE];
+    uint8_t sign_sk[JUNQ_HYBRID_SIGN_SECRET_SIZE];
     size_t sign_sk_len;
-    uint8_t kem_pk[JUNQ_KEY_SIZE];
+    uint8_t kem_pk[JUNQ_HYBRID_KEM_PUBLIC_SIZE];
     size_t kem_pk_len;
-    uint8_t kem_sk[JUNQ_KEY_SIZE];
+    uint8_t kem_sk[JUNQ_HYBRID_KEM_SECRET_SIZE];
     size_t kem_sk_len;
 } junq_identity;
 
-/* Generates a fresh Ed25519 + X25519 identity. */
+/* Generates a fresh Ed25519+ML-DSA-65 and X25519+ML-KEM-768 identity. */
 junq_status junq_identity_generate(junq_identity *identity);
 
 /* Zeroizes all key material and lengths. */
@@ -40,11 +40,11 @@ int junq_identity_is_complete(const junq_identity *identity);
 
 junq_status junq_identity_sign(const junq_identity *identity,
                                const uint8_t *msg, size_t msg_len,
-                               uint8_t sig[JUNQ_SIGNATURE_SIZE]);
+                               uint8_t sig[JUNQ_HYBRID_SIGNATURE_SIZE]);
 
-junq_status junq_identity_verify(const uint8_t sign_pk[JUNQ_KEY_SIZE],
-                                 const uint8_t *msg, size_t msg_len,
-                                 const uint8_t sig[JUNQ_SIGNATURE_SIZE]);
+junq_status junq_identity_verify(
+    const uint8_t sign_pk[JUNQ_HYBRID_SIGN_PUBLIC_SIZE], const uint8_t *msg,
+    size_t msg_len, const uint8_t sig[JUNQ_HYBRID_SIGNATURE_SIZE]);
 
 #ifdef __cplusplus
 }

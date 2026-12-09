@@ -183,6 +183,163 @@ junq_status junq_ed25519_verify(const uint8_t pk[JUNQ_KEY_SIZE],
         JUNQ_SIGNATURE_SIZE));
 }
 
+int junq_hybrid_crypto_available(void)
+{
+    if (jnet_crypto_init() != JNET_OK) {
+        return 0;
+    }
+    return jnet_crypto_supports(JNET_ALG_SIG_MLDSA65) &&
+           jnet_crypto_supports(JNET_ALG_KEM_X25519_MLKEM768_COMPOSED);
+}
+
+junq_status junq_hybrid_sign_keypair(
+    uint8_t pk[JUNQ_HYBRID_SIGN_PUBLIC_SIZE],
+    uint8_t sk[JUNQ_HYBRID_SIGN_SECRET_SIZE])
+{
+    size_t ed_pk_len = JUNQ_KEY_SIZE;
+    size_t ed_sk_len = JUNQ_KEY_SIZE;
+    size_t pq_pk_len = JUNQ_PQ_SIGN_PUBLIC_SIZE;
+    size_t pq_sk_len = JUNQ_PQ_SIGN_SECRET_SIZE;
+    junq_status status;
+
+    if (pk == NULL || sk == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (!junq_hybrid_crypto_available()) {
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+    status = junq_crypto_map(jnet_crypto_sig_keypair(
+        JNET_ALG_SIG_ED25519, pk, &ed_pk_len, sk, &ed_sk_len));
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    status = junq_crypto_map(jnet_crypto_sig_keypair(
+        JNET_ALG_SIG_MLDSA65, pk + JUNQ_KEY_SIZE, &pq_pk_len,
+        sk + JUNQ_KEY_SIZE, &pq_sk_len));
+    if (status != JUNQ_OK) {
+        junq_secure_zero(sk, JUNQ_HYBRID_SIGN_SECRET_SIZE);
+        return status;
+    }
+    if (ed_pk_len != JUNQ_KEY_SIZE || ed_sk_len != JUNQ_KEY_SIZE ||
+        pq_pk_len != JUNQ_PQ_SIGN_PUBLIC_SIZE ||
+        pq_sk_len != JUNQ_PQ_SIGN_SECRET_SIZE) {
+        junq_secure_zero(sk, JUNQ_HYBRID_SIGN_SECRET_SIZE);
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+    return JUNQ_OK;
+}
+
+junq_status junq_hybrid_sign(
+    const uint8_t sk[JUNQ_HYBRID_SIGN_SECRET_SIZE], const uint8_t *msg,
+    size_t msg_len, uint8_t sig[JUNQ_HYBRID_SIGNATURE_SIZE])
+{
+    size_t ed_sig_len = JUNQ_SIGNATURE_SIZE;
+    size_t pq_sig_len = JUNQ_PQ_SIGNATURE_SIZE;
+    junq_status status;
+
+    if (sk == NULL || sig == NULL || (msg == NULL && msg_len != 0u)) {
+        return JUNQ_ERR_INVALID;
+    }
+    status = junq_crypto_map(jnet_crypto_sign(
+        JNET_ALG_SIG_ED25519, sk, JUNQ_KEY_SIZE, msg, msg_len, sig,
+        &ed_sig_len));
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    status = junq_crypto_map(jnet_crypto_sign(
+        JNET_ALG_SIG_MLDSA65, sk + JUNQ_KEY_SIZE, JUNQ_PQ_SIGN_SECRET_SIZE, msg,
+        msg_len, sig + JUNQ_SIGNATURE_SIZE, &pq_sig_len));
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    if (ed_sig_len != JUNQ_SIGNATURE_SIZE ||
+        pq_sig_len != JUNQ_PQ_SIGNATURE_SIZE) {
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+    return JUNQ_OK;
+}
+
+junq_status junq_hybrid_verify(
+    const uint8_t pk[JUNQ_HYBRID_SIGN_PUBLIC_SIZE], const uint8_t *msg,
+    size_t msg_len, const uint8_t sig[JUNQ_HYBRID_SIGNATURE_SIZE])
+{
+    junq_status ed_status;
+    junq_status pq_status;
+
+    if (pk == NULL || sig == NULL || (msg == NULL && msg_len != 0u)) {
+        return JUNQ_ERR_INVALID;
+    }
+    ed_status = junq_crypto_map(jnet_crypto_verify(
+        JNET_ALG_SIG_ED25519, pk, JUNQ_KEY_SIZE, msg, msg_len, sig,
+        JUNQ_SIGNATURE_SIZE));
+    pq_status = junq_crypto_map(jnet_crypto_verify(
+        JNET_ALG_SIG_MLDSA65, pk + JUNQ_KEY_SIZE, JUNQ_PQ_SIGN_PUBLIC_SIZE, msg,
+        msg_len, sig + JUNQ_SIGNATURE_SIZE, JUNQ_PQ_SIGNATURE_SIZE));
+    if (ed_status != JUNQ_OK || pq_status != JUNQ_OK) {
+        return JUNQ_ERR_CRYPTO;
+    }
+    return JUNQ_OK;
+}
+
+junq_status junq_hybrid_kem_keypair(
+    uint8_t pk[JUNQ_HYBRID_KEM_PUBLIC_SIZE],
+    uint8_t sk[JUNQ_HYBRID_KEM_SECRET_SIZE])
+{
+    size_t pk_len = JUNQ_HYBRID_KEM_PUBLIC_SIZE;
+    size_t sk_len = JUNQ_HYBRID_KEM_SECRET_SIZE;
+    junq_status status;
+
+    if (pk == NULL || sk == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (!junq_hybrid_crypto_available()) {
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+    status = junq_crypto_map(jnet_crypto_kem_keypair(
+        JNET_ALG_KEM_X25519_MLKEM768_COMPOSED, pk, &pk_len, sk, &sk_len));
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    if (pk_len != JUNQ_HYBRID_KEM_PUBLIC_SIZE ||
+        sk_len != JUNQ_HYBRID_KEM_SECRET_SIZE) {
+        junq_secure_zero(sk, JUNQ_HYBRID_KEM_SECRET_SIZE);
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+    return JUNQ_OK;
+}
+
+junq_status junq_hybrid_kem_encaps(
+    const uint8_t recipient_pk[JUNQ_HYBRID_KEM_PUBLIC_SIZE],
+    uint8_t ciphertext[JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE],
+    uint8_t shared[JUNQ_KEY_SIZE])
+{
+    size_t ct_len = JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE;
+    size_t ss_len = JUNQ_KEY_SIZE;
+
+    if (recipient_pk == NULL || ciphertext == NULL || shared == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    return junq_crypto_map(jnet_crypto_kem_encaps(
+        JNET_ALG_KEM_X25519_MLKEM768_COMPOSED, recipient_pk,
+        JUNQ_HYBRID_KEM_PUBLIC_SIZE, ciphertext, &ct_len, shared, &ss_len));
+}
+
+junq_status junq_hybrid_kem_decaps(
+    const uint8_t recipient_sk[JUNQ_HYBRID_KEM_SECRET_SIZE],
+    const uint8_t ciphertext[JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE],
+    uint8_t shared[JUNQ_KEY_SIZE])
+{
+    size_t ss_len = JUNQ_KEY_SIZE;
+
+    if (recipient_sk == NULL || ciphertext == NULL || shared == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    return junq_crypto_map(jnet_crypto_kem_decaps(
+        JNET_ALG_KEM_X25519_MLKEM768_COMPOSED, recipient_sk,
+        JUNQ_HYBRID_KEM_SECRET_SIZE, ciphertext,
+        JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE, shared, &ss_len));
+}
+
 junq_status junq_argon2id(const uint8_t *password, size_t password_len,
                           const uint8_t *salt, size_t salt_len,
                           uint32_t iterations, uint32_t memory_kib,

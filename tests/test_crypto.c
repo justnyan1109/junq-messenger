@@ -104,6 +104,51 @@ static void test_ed25519(void)
                        JUNQ_ERR_CRYPTO);
 }
 
+static void test_hybrid(void)
+{
+    uint8_t sign_pk[JUNQ_HYBRID_SIGN_PUBLIC_SIZE];
+    uint8_t sign_sk[JUNQ_HYBRID_SIGN_SECRET_SIZE];
+    uint8_t sig[JUNQ_HYBRID_SIGNATURE_SIZE];
+    uint8_t kem_pk[JUNQ_HYBRID_KEM_PUBLIC_SIZE];
+    uint8_t kem_sk[JUNQ_HYBRID_KEM_SECRET_SIZE];
+    uint8_t kem_ct[JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE];
+    uint8_t sender_secret[JUNQ_KEY_SIZE];
+    uint8_t receiver_secret[JUNQ_KEY_SIZE];
+    static const uint8_t message[] = "post-quantum junq";
+
+    JUNQ_TEST_CHECK(junq_hybrid_crypto_available());
+    JUNQ_TEST_CHECK_EQ(junq_hybrid_sign_keypair(sign_pk, sign_sk), JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_hybrid_sign(sign_sk, message,
+                                        sizeof(message) - 1u, sig),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_hybrid_verify(sign_pk, message,
+                                          sizeof(message) - 1u, sig),
+                       JUNQ_OK);
+    sig[JUNQ_SIGNATURE_SIZE] ^= 0x01u;
+    JUNQ_TEST_CHECK_EQ(junq_hybrid_verify(sign_pk, message,
+                                          sizeof(message) - 1u, sig),
+                       JUNQ_ERR_CRYPTO);
+
+    JUNQ_TEST_CHECK_EQ(junq_hybrid_kem_keypair(kem_pk, kem_sk), JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_hybrid_kem_encaps(kem_pk, kem_ct,
+                                              sender_secret),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_hybrid_kem_decaps(kem_sk, kem_ct,
+                                              receiver_secret),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK(junq_ct_equal(sender_secret, receiver_secret,
+                                  JUNQ_KEY_SIZE));
+    kem_ct[JUNQ_KEY_SIZE] ^= 0x01u;
+    {
+        junq_status tampered = junq_hybrid_kem_decaps(kem_sk, kem_ct,
+                                                      receiver_secret);
+
+        JUNQ_TEST_CHECK(tampered != JUNQ_OK ||
+                        !junq_ct_equal(sender_secret, receiver_secret,
+                                       JUNQ_KEY_SIZE));
+    }
+}
+
 static void test_hkdf_and_argon2(void)
 {
     uint8_t salt[16];
@@ -145,6 +190,7 @@ int main(void)
     test_aead();
     test_x25519();
     test_ed25519();
+    test_hybrid();
     test_hkdf_and_argon2();
     return junq_test_finish("test_crypto");
 }

@@ -18,6 +18,35 @@ extern "C" {
 #define JUNQ_ARGON2_SALT_SIZE 16u
 
 /*
+ * Post-quantum v0 profile: Ed25519 + ML-DSA-65 signatures and
+ * X25519 + ML-KEM-768 KEM. The sizes are the fixed NIST sizes; jnet returns
+ * the same lengths. Hybrid values are concatenations:
+ *   sign pk = Ed25519 pk || ML-DSA pk
+ *   sign sk = Ed25519 sk || ML-DSA sk
+ *   sig     = Ed25519 sig || ML-DSA sig
+ *   kem pk  = X25519 pk || ML-KEM pk
+ *   kem sk  = X25519 sk || ML-KEM sk
+ *   kem ct  = X25519 ct || ML-KEM ct (composed jnet algorithm)
+ */
+#define JUNQ_PQ_SIGN_PUBLIC_SIZE 1952u
+#define JUNQ_PQ_SIGN_SECRET_SIZE 4032u
+#define JUNQ_PQ_SIGNATURE_SIZE 3309u
+#define JUNQ_PQ_KEM_PUBLIC_SIZE 1184u
+#define JUNQ_PQ_KEM_SECRET_SIZE 2400u
+#define JUNQ_PQ_KEM_CIPHERTEXT_SIZE 1088u
+
+#define JUNQ_HYBRID_SIGN_PUBLIC_SIZE \
+    (JUNQ_KEY_SIZE + JUNQ_PQ_SIGN_PUBLIC_SIZE)
+#define JUNQ_HYBRID_SIGN_SECRET_SIZE \
+    (JUNQ_KEY_SIZE + JUNQ_PQ_SIGN_SECRET_SIZE)
+#define JUNQ_HYBRID_SIGNATURE_SIZE \
+    (JUNQ_SIGNATURE_SIZE + JUNQ_PQ_SIGNATURE_SIZE)
+#define JUNQ_HYBRID_KEM_PUBLIC_SIZE (JUNQ_KEY_SIZE + JUNQ_PQ_KEM_PUBLIC_SIZE)
+#define JUNQ_HYBRID_KEM_SECRET_SIZE (JUNQ_KEY_SIZE + JUNQ_PQ_KEM_SECRET_SIZE)
+#define JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE \
+    (JUNQ_KEY_SIZE + JUNQ_PQ_KEM_CIPHERTEXT_SIZE)
+
+/*
  * Thin wrappers over jnet_crypto_* (OpenSSL). These are primitives, not a
  * new construction. All functions are synchronous and non-blocking except
  * Argon2id, which is intentionally expensive.
@@ -72,6 +101,31 @@ junq_status junq_ed25519_sign(const uint8_t sk[JUNQ_KEY_SIZE],
 junq_status junq_ed25519_verify(const uint8_t pk[JUNQ_KEY_SIZE],
                                 const uint8_t *msg, size_t msg_len,
                                 const uint8_t sig[JUNQ_SIGNATURE_SIZE]);
+
+/* 1 when ML-DSA-65 and composed X25519+ML-KEM-768 are available. */
+int junq_hybrid_crypto_available(void);
+
+junq_status junq_hybrid_sign_keypair(
+    uint8_t pk[JUNQ_HYBRID_SIGN_PUBLIC_SIZE],
+    uint8_t sk[JUNQ_HYBRID_SIGN_SECRET_SIZE]);
+junq_status junq_hybrid_sign(
+    const uint8_t sk[JUNQ_HYBRID_SIGN_SECRET_SIZE], const uint8_t *msg,
+    size_t msg_len, uint8_t sig[JUNQ_HYBRID_SIGNATURE_SIZE]);
+junq_status junq_hybrid_verify(
+    const uint8_t pk[JUNQ_HYBRID_SIGN_PUBLIC_SIZE], const uint8_t *msg,
+    size_t msg_len, const uint8_t sig[JUNQ_HYBRID_SIGNATURE_SIZE]);
+
+junq_status junq_hybrid_kem_keypair(
+    uint8_t pk[JUNQ_HYBRID_KEM_PUBLIC_SIZE],
+    uint8_t sk[JUNQ_HYBRID_KEM_SECRET_SIZE]);
+junq_status junq_hybrid_kem_encaps(
+    const uint8_t recipient_pk[JUNQ_HYBRID_KEM_PUBLIC_SIZE],
+    uint8_t ciphertext[JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE],
+    uint8_t shared[JUNQ_KEY_SIZE]);
+junq_status junq_hybrid_kem_decaps(
+    const uint8_t recipient_sk[JUNQ_HYBRID_KEM_SECRET_SIZE],
+    const uint8_t ciphertext[JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE],
+    uint8_t shared[JUNQ_KEY_SIZE]);
 
 junq_status junq_argon2id(const uint8_t *password, size_t password_len,
                           const uint8_t *salt, size_t salt_len,

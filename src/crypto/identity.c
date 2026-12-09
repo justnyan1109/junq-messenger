@@ -14,21 +14,21 @@ junq_status junq_identity_generate(junq_identity *identity)
     if (status != JUNQ_OK) {
         return status;
     }
-    status = junq_ed25519_keypair(identity->sign_pk, identity->sign_sk);
+    status = junq_hybrid_sign_keypair(identity->sign_pk, identity->sign_sk);
     if (status != JUNQ_OK) {
         junq_identity_clear(identity);
         return status;
     }
-    identity->sign_pk_len = JUNQ_KEY_SIZE;
-    identity->sign_sk_len = JUNQ_KEY_SIZE;
+    identity->sign_pk_len = JUNQ_HYBRID_SIGN_PUBLIC_SIZE;
+    identity->sign_sk_len = JUNQ_HYBRID_SIGN_SECRET_SIZE;
 
-    status = junq_x25519_keypair(identity->kem_pk, identity->kem_sk);
+    status = junq_hybrid_kem_keypair(identity->kem_pk, identity->kem_sk);
     if (status != JUNQ_OK) {
         junq_identity_clear(identity);
         return status;
     }
-    identity->kem_pk_len = JUNQ_KEY_SIZE;
-    identity->kem_sk_len = JUNQ_KEY_SIZE;
+    identity->kem_pk_len = JUNQ_HYBRID_KEM_PUBLIC_SIZE;
+    identity->kem_sk_len = JUNQ_HYBRID_KEM_SECRET_SIZE;
     return JUNQ_OK;
 }
 
@@ -44,25 +44,25 @@ int junq_identity_is_complete(const junq_identity *identity)
     if (identity == NULL) {
         return 0;
     }
-    return identity->sign_pk_len == JUNQ_KEY_SIZE &&
-           identity->sign_sk_len == JUNQ_KEY_SIZE &&
-           identity->kem_pk_len == JUNQ_KEY_SIZE &&
-           identity->kem_sk_len == JUNQ_KEY_SIZE;
+    return identity->sign_pk_len == JUNQ_HYBRID_SIGN_PUBLIC_SIZE &&
+           identity->sign_sk_len == JUNQ_HYBRID_SIGN_SECRET_SIZE &&
+           identity->kem_pk_len == JUNQ_HYBRID_KEM_PUBLIC_SIZE &&
+           identity->kem_sk_len == JUNQ_HYBRID_KEM_SECRET_SIZE;
 }
 
 junq_status junq_identity_sign(const junq_identity *identity,
                                const uint8_t *msg, size_t msg_len,
-                               uint8_t sig[JUNQ_SIGNATURE_SIZE])
+                               uint8_t sig[JUNQ_HYBRID_SIGNATURE_SIZE])
 {
     if (!junq_identity_is_complete(identity)) {
         return JUNQ_ERR_STATE;
     }
-    return junq_ed25519_sign(identity->sign_sk, msg, msg_len, sig);
+    return junq_hybrid_sign(identity->sign_sk, msg, msg_len, sig);
 }
 
-junq_status junq_identity_verify(const uint8_t sign_pk[JUNQ_KEY_SIZE],
-                                 const uint8_t *msg, size_t msg_len,
-                                 const uint8_t sig[JUNQ_SIGNATURE_SIZE])
+junq_status junq_identity_verify(
+    const uint8_t sign_pk[JUNQ_HYBRID_SIGN_PUBLIC_SIZE], const uint8_t *msg,
+    size_t msg_len, const uint8_t sig[JUNQ_HYBRID_SIGNATURE_SIZE])
 {
-    return junq_ed25519_verify(sign_pk, msg, msg_len, sig);
+    return junq_hybrid_verify(sign_pk, msg, msg_len, sig);
 }
