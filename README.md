@@ -75,7 +75,8 @@ jnet даёт:
   descriptor);
 - cover/data наблюдения смешиваются в entropy pool seed-генератора через
   секретное сэмплирование (по умолчанию ~1/8), control — полностью;
-- 17 тестов, `ctest` зелёный; A—B—C на jnet loopback TCP.
+- 21 тест, `ctest` зелёный; A—B—C на jnet loopback TCP и полный
+  onion/circuit E2E на 3 relay.
 
 Пока не сделано: CLI-демо 3 ноды + 2 клиента поверх jnet, подписанные
 service descriptors, admission token, persistent identity, fuzz-таргеты.
@@ -149,7 +150,22 @@ ctest --test-dir build --output-on-failure
 После сборки доступны `build/junq-node`, `build/junq-client`,
 `build/junqctl` (на Windows — с `.exe`). Сеть проверяется тестами
 `test_loopback` и `test_jnet_transport` (3 узла A—B—C на loopback TCP).
-Полное демо из 3 сервисных нод и 2 клиентов появится после onion/seed/PoW.
+Полный onion/circuit сценарий — `test_e2e_onion`.
+
+## Fuzzing
+
+```sh
+cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DJUNQ_BUILD_FUZZERS=ON -DJUNQ_BUILD_TESTS=OFF -DJUNQ_BUILD_TOOLS=OFF
+cmake --build build-fuzz
+```
+
+- Clang собирает libFuzzer-цели (`-fsanitize=fuzzer,address,undefined`).
+- GCC собирает standalone smoke-исполняемые с ASan/UBSan: без аргументов
+  прогоняют фиксированные/случайные входы, с аргументами — читают файлы.
+
+Цели: `fuzz_config`, `fuzz_cell`, `fuzz_envelope`, `fuzz_descriptor`,
+`fuzz_circuit`, `fuzz_trust`, `fuzz_onion`.
 
 ## Ограничения
 

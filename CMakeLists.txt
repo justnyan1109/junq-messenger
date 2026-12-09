@@ -6,6 +6,7 @@ option(JUNQ_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(JUNQ_BUILD_TESTS "Build the test suite" ON)
 option(JUNQ_BUILD_TOOLS "Build junq-node, junq-client and junqctl" ON)
 option(JUNQ_WITH_JNET "Build the jnet transport adapter" ON)
+option(JUNQ_BUILD_FUZZERS "Build fuzz targets (libFuzzer or standalone)" OFF)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -131,4 +132,41 @@ if(JUNQ_BUILD_TESTS)
         junq_set_warnings(test_jnet_transport)
         add_test(NAME test_jnet_transport COMMAND test_jnet_transport)
     endif()
+endif()
+
+if(JUNQ_BUILD_FUZZERS)
+    if(NOT CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        message(FATAL_ERROR
+            "JUNQ_BUILD_FUZZERS requires GCC or Clang")
+    endif()
+    set(JUNQ_FUZZ_TARGETS
+        fuzz_config
+        fuzz_cell
+        fuzz_envelope
+        fuzz_descriptor
+        fuzz_circuit
+        fuzz_trust
+        fuzz_onion
+    )
+    foreach(fuzz_name IN LISTS JUNQ_FUZZ_TARGETS)
+        if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+            add_executable(${fuzz_name} fuzz/${fuzz_name}.c)
+            target_compile_options(${fuzz_name} PRIVATE
+                -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer)
+            target_link_options(${fuzz_name} PRIVATE
+                -fsanitize=fuzzer,address,undefined)
+        else()
+            add_executable(${fuzz_name}
+                fuzz/${fuzz_name}.c fuzz/fuzz_main.c)
+            target_compile_options(${fuzz_name} PRIVATE
+                -fsanitize=address,undefined -fno-omit-frame-pointer)
+            target_link_options(${fuzz_name} PRIVATE
+                -fsanitize=address,undefined)
+        endif()
+        target_link_libraries(${fuzz_name} PRIVATE junq_core)
+        target_include_directories(${fuzz_name}
+            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+                    ${CMAKE_CURRENT_SOURCE_DIR}/fuzz)
+        junq_set_warnings(${fuzz_name})
+    endforeach()
 endif()

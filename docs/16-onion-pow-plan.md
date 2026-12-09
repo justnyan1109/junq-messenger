@@ -617,10 +617,11 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 
 Дальше:
 
-1. Fuzz-цели для parser'ов (envelope/cell/descriptor/circuit/trust).
-2. Более сильная неотличимость объёма/тайминга и sender/recipient
+1. Более сильная неотличимость объёма/тайминга и sender/recipient
    metadata.
-3. Автоматическое переоткрытие circuit при исчерпании rekey retry.
+2. Автоматическое переоткрытие circuit при исчерпании rekey retry.
+3. CI-прогон fuzz-целей (`fuzz_config`, `fuzz_cell`, `fuzz_envelope`,
+   `fuzz_descriptor`, `fuzz_circuit`, `fuzz_trust`, `fuzz_onion`).
 
 ## 11. Acceptance
 
