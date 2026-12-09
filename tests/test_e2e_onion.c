@@ -250,14 +250,31 @@ int main(void)
 
     for (i = 0u; i < NODE_COUNT; i++) {
         junq_service_config service_config;
+        junq_service_peer_policy peer_policies[2];
 
         memset(&service_config, 0, sizeof(service_config));
+        memset(peer_policies, 0, sizeof(peer_policies));
         service_config.identity = &identities[i];
         service_config.transport = transports[i];
         service_config.roles = (i == IDX_A) ? JUNQ_ROLE_CLIENT
                                             : JUNQ_ROLE_RELAY;
         service_config.beacon = beacons[i];
         service_config.allow_transitive_descriptors = 1;
+        if (i == IDX_R2) {
+            service_config.require_peer_policy = 1;
+            peer_policies[0].node_id = ids[IDX_R1];
+            peer_policies[0].required_roles = JUNQ_ROLE_RELAY;
+            service_config.peer_policies = peer_policies;
+            service_config.peer_policy_count = 1u;
+        } else if (i == IDX_R3) {
+            service_config.require_peer_policy = 1;
+            peer_policies[0].node_id = ids[IDX_R2];
+            peer_policies[0].required_roles = JUNQ_ROLE_RELAY;
+            peer_policies[1].node_id = ids[IDX_R1];
+            peer_policies[1].required_roles = JUNQ_ROLE_RELAY;
+            service_config.peer_policies = peer_policies;
+            service_config.peer_policy_count = 2u;
+        }
         service_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
         service_config.require_pow = (i == IDX_A) ? 0 : 1;
         service_config.clock = clock;
@@ -373,6 +390,14 @@ int main(void)
                            JUNQ_OK);
         JUNQ_TEST_CHECK_EQ(direct, 0);
     }
+    JUNQ_TEST_CHECK_EQ(junq_service_publish_descriptor(
+                           services[IDX_A], &ids[IDX_R2], 2000u),
+                       JUNQ_OK);
+    pump_rounds(&seed, 2000u, 8u);
+    JUNQ_TEST_CHECK_EQ(junq_service_descriptor_get(
+                           services[IDX_R2], &ids[IDX_A], 2000u,
+                           &descriptor),
+                       JUNQ_ERR_NOT_FOUND);
 
     make_route(&route, ids, identities, &policy);
     make_route(&compact_route, ids, identities, &compact_policy);

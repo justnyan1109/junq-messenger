@@ -63,6 +63,13 @@ typedef struct junq_service_trusted_entry {
     size_t sign_pk_len;
 } junq_service_trusted_entry;
 
+#define JUNQ_SERVICE_MAX_PEER_POLICIES 64u
+
+typedef struct junq_service_peer_policy {
+    junq_node_id node_id;
+    junq_role_flags required_roles;
+} junq_service_peer_policy;
+
 typedef struct junq_service_config {
     const junq_identity *identity; /* borrowed, copied */
     junq_transport *transport;     /* borrowed, recv callback is owned */
@@ -78,6 +85,14 @@ typedef struct junq_service_config {
     uint32_t allowed_onion_kems;
     junq_service_trusted_entry trusted_entry;
     int allow_transitive_descriptors;
+    /*
+     * Optional descriptor allow-list. When require_peer_policy is set, a
+     * descriptor is accepted only if node_id matches an entry and its roles
+     * contain required_roles.
+     */
+    const junq_service_peer_policy *peer_policies;
+    size_t peer_policy_count;
+    int require_peer_policy;
     junq_clock clock;              /* zero-initialized => system clock */
     junq_service_envelope_fn on_envelope;
     junq_service_circuit_ready_fn on_circuit_ready;

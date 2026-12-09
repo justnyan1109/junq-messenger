@@ -55,6 +55,9 @@ struct junq_service {
     uint32_t allowed_onion_kems;
     junq_service_trusted_entry trusted_entry;
     int allow_transitive_descriptors;
+    junq_service_peer_policy peer_policies[JUNQ_SERVICE_MAX_PEER_POLICIES];
+    size_t peer_policy_count;
+    int require_peer_policy;
     junq_clock clock;
     junq_service_envelope_fn on_envelope;
     junq_service_circuit_ready_fn on_circuit_ready;
@@ -495,6 +498,25 @@ static junq_status junq_service_verify_admission(
     return JUNQ_OK;
 }
 
+static int junq_service_descriptor_allowed(
+    const junq_service *service, const junq_service_descriptor *descriptor)
+{
+    size_t i;
+
+    if (!service->require_peer_policy) {
+        return 1;
+    }
+    for (i = 0u; i < service->peer_policy_count; i++) {
+        const junq_service_peer_policy *policy = &service->peer_policies[i];
+
+        if (junq_node_id_equal(&policy->node_id, &descriptor->node_id)) {
+            return (descriptor->roles & policy->required_roles) ==
+                   policy->required_roles;
+        }
+    }
+    return 0;
+}
+
 static void junq_service_descriptor_store(
     junq_service *service, const junq_service_descriptor *descriptor,
     const uint8_t raw[JUNQ_DESCRIPTOR_SIZE], uint64_t now_ms, int direct)
@@ -522,6 +544,9 @@ static void junq_service_descriptor_store(
         entry = &service->descriptors[service->descriptor_next];
         service->descriptor_next =
             (service->descriptor_next + 1u) % JUNQ_SERVICE_MAX_DESCRIPTORS;
+    }
+    if (entry->used && entry->direct && !direct) {
+        return; /* never downgrade a direct descriptor to forwarded */
     }
     memset(entry, 0, sizeof(*entry));
     entry->descriptor = *descriptor;
@@ -1023,7 +1048,8 @@ static void junq_service_recv(void *ctx, const junq_node_id *src,
             junq_service_descriptor descriptor;
 
             if (junq_descriptor_verify(data, now_ms, &descriptor) ==
-                JUNQ_OK) {
+                    JUNQ_OK &&
+                junq_service_descriptor_allowed(service, &descriptor)) {
                 int direct =
                     junq_node_id_equal(src, &descriptor.node_id) ? 1 : 0;
 
@@ -1100,6 +1126,19 @@ junq_service *junq_service_new(const junq_service_config *config)
     service->trusted_entry = config->trusted_entry;
     service->allow_transitive_descriptors =
         (config->allow_transitive_descriptors != 0) ? 1 : 0;
+    if (config->peer_policy_count > JUNQ_SERVICE_MAX_PEER_POLICIES ||
+        (config->peer_policy_count != 0u && config->peer_policies == NULL)) {
+        junq_secure_zero(&service->identity, sizeof(service->identity));
+        free(service);
+        return NULL;
+    }
+    if (config->peer_policy_count != 0u) {
+        memcpy(service->peer_policies, config->peer_policies,
+               config->peer_policy_count * sizeof(config->peer_policies[0]));
+    }
+    service->peer_policy_count = config->peer_policy_count;
+    service->require_peer_policy =
+        (config->require_peer_policy != 0) ? 1 : 0;
     if (service->trusted_entry.enabled &&
         (junq_node_id_is_zero(&service->trusted_entry.node_id) ||
          service->trusted_entry.sign_pk_len !=

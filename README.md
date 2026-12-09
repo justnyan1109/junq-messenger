@@ -67,8 +67,8 @@ jnet даёт:
   по `circuit_id` без per-cell KEM/PoW; cover на circuit неотличим от DATA
   на relay; есть `CIRCUIT_READY` ACK, close и signed hop admission;
 - service descriptors: self-signed node/roles/sign/kem, direct + forwarded
-  gossip по control-каналу, кэш и descriptor-based admission (admission
-  использует только direct descriptor);
+  gossip по control-каналу, peer allow-list, кэш и descriptor-based
+  admission (admission использует только direct descriptor);
 - cover/data наблюдения смешиваются в entropy pool seed-генератора через
   секретное сэмплирование (по умолчанию ~1/8), control — полностью;
 - 17 тестов, `ctest` зелёный; A—B—C на jnet loopback TCP.
@@ -164,8 +164,8 @@ ctest --test-dir build --output-on-failure
   ready нужно открыть circuit заново.
 - Forwarded descriptors — discovery-only; admission требует direct
   descriptor или static trusted entry.
-- Роли в descriptor self-asserted; trust-policy/Sybil/allow-list пока не
-  решены.
+- Peer allow-list статический; Sybil/репутация/динамическая trust-policy
+  пока не решены. Роли в descriptor self-asserted.
 - Static `trusted_entry` остаётся fallback-конфигом.
 - Circuit живёт 60 s; close есть, rekey — только через новый circuit.
 - ACK идёт напрямую финальный relay → клиент, не через onion.
