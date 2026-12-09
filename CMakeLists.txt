@@ -101,6 +101,7 @@ if(JUNQ_BUILD_TESTS)
         tests/test_roles.c
         tests/test_descriptor.c
         tests/test_service_policy.c
+        tests/test_trust.c
         tests/test_circuit_wire.c
         tests/test_loopback.c
         tests/test_crypto.c

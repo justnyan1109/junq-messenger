@@ -573,6 +573,10 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
   пинятся. Успешный admission повышает score, невалидная подпись —
   штраф; pinned-узел ниже `min_score` отзывается вместе с descriptor'ом.
   Score ограничен `JUNQ_SERVICE_TRUST_MAX_SCORE`.
+- trust persistence: `junq_service_trust_export/import` сериализуют
+  таблицу в текст `JRPT1\n<hex> <score> <expires> <pinned>\n`;
+  `trust_pin/revoke/list` дают ручное управление во время работы.
+  Import транзакционный: битый ввод не меняет таблицу.
 - `junq_circuit_rekey` вращает per-hop data keys без нового PoW: на каждый
   hop уходит отдельная REKEY-ячейка (KEM ct на onion pk этого relay) со
   своим return onion ACK. Relay ставит новый ключ и держит предыдущий
@@ -596,8 +600,9 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
   static `trusted_entry`. Peer allow-list есть; dynamic trust — TOFU +
   score + отзыв pinned-узлов, но Sybil/staking/глобальная репутация и
   персистентность score не решены; роли в descriptor self-asserted;
-- TOFU-таблица ограничена 64 записями и живёт в памяти; pinned-узлы
-  отзываются только по штрафам, ручного revoke API пока нет;
+- TOFU-таблица ограничена 64 записями; export/import есть, но файловый
+  формат и атомарная запись — на стороне приложения. Ручной `revoke`
+  удаляет запись и cached descriptor; глобальной репутации/staking нет;
 - static `trusted_entry` остаётся как fallback, но в e2e используется
   descriptor-based admission;
 - ACK идёт onion-путём, если клиент прислал return-блок; прямой
@@ -612,8 +617,7 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 
 Дальше:
 
-1. Персистентность reputation/TOFU-пинов и ручной revoke/allow-list API;
-   staking/глобальная репутация пока вне scope.
+1. Fuzz-цели для parser'ов (envelope/cell/descriptor/circuit/trust).
 2. Более сильная неотличимость объёма/тайминга и sender/recipient
    metadata.
 3. Автоматическое переоткрытие circuit при исчерпании rekey retry.

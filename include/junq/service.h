@@ -167,6 +167,39 @@ junq_status junq_service_reputation_get(
     const junq_service *service, const junq_node_id *node_id,
     uint64_t now_ms, junq_service_reputation *out);
 
+/*
+ * Manual trust management. pin() creates/refreshes a runtime entry with the
+ * given score and TTL (0 => service trust_pin_ttl_ms). revoke() removes the
+ * entry and any cached descriptor. list() fills up to cap live entries and
+ * writes the number written to *count.
+ */
+junq_status junq_service_trust_pin(junq_service *service,
+                                   const junq_node_id *node_id,
+                                   uint32_t score, uint64_t ttl_ms,
+                                   uint64_t now_ms);
+junq_status junq_service_trust_revoke(junq_service *service,
+                                      const junq_node_id *node_id);
+junq_status junq_service_trust_list(const junq_service *service,
+                                    uint64_t now_ms,
+                                    junq_service_reputation *out,
+                                    size_t cap, size_t *count);
+
+#define JUNQ_SERVICE_TRUST_EXPORT_MAX \
+    (16u + JUNQ_SERVICE_MAX_REPUTATIONS * 112u)
+
+/*
+ * Text persistence for dynamic trust. Format:
+ *   JRPT1\n
+ *   <64 hex> <score> <expires_ms> <pinned>\n
+ * import() is transactional: malformed input leaves the table unchanged.
+ */
+junq_status junq_service_trust_export(const junq_service *service,
+                                      uint64_t now_ms, uint8_t *out,
+                                      size_t cap, size_t *out_len);
+junq_status junq_service_trust_import(junq_service *service,
+                                      const uint8_t *data, size_t len,
+                                      uint64_t now_ms);
+
 #ifdef __cplusplus
 }
 #endif

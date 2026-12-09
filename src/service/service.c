@@ -1,5 +1,6 @@
 #include "junq/service.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -722,12 +723,12 @@ static junq_service_reputation_entry *junq_service_reputation_lookup(
     return NULL;
 }
 
-static junq_service_reputation_entry *junq_service_reputation_store(
+static junq_service_reputation_entry *junq_service_reputation_put(
     junq_service *service, const junq_node_id *node_id, uint32_t score,
-    uint64_t now_ms, int pinned)
+    uint64_t updated_ms, uint64_t expires_ms, int pinned)
 {
     junq_service_reputation_entry *entry =
-        junq_service_reputation_lookup(service, node_id, now_ms);
+        junq_service_reputation_lookup(service, node_id, updated_ms);
     size_t i;
 
     if (entry == NULL) {
@@ -746,14 +747,24 @@ static junq_service_reputation_entry *junq_service_reputation_store(
     memset(entry, 0, sizeof(*entry));
     entry->node_id = *node_id;
     entry->score = score;
-    entry->updated_ms = now_ms;
+    entry->updated_ms = updated_ms;
     entry->pinned = pinned ? 1 : 0;
-    entry->expires_ms =
-        (pinned && service->trust_pin_ttl_ms != 0u)
-            ? now_ms + service->trust_pin_ttl_ms
-            : 0u;
+    entry->expires_ms = expires_ms;
     entry->used = 1;
     return entry;
+}
+
+static junq_service_reputation_entry *junq_service_reputation_store(
+    junq_service *service, const junq_node_id *node_id, uint32_t score,
+    uint64_t now_ms, int pinned)
+{
+    uint64_t expires_ms = 0u;
+
+    if (pinned && service->trust_pin_ttl_ms != 0u) {
+        expires_ms = now_ms + service->trust_pin_ttl_ms;
+    }
+    return junq_service_reputation_put(service, node_id, score, now_ms,
+                                      expires_ms, pinned);
 }
 
 static int junq_service_reputation_permits(
@@ -849,6 +860,250 @@ junq_status junq_service_reputation_get(
         return JUNQ_OK;
     }
     return JUNQ_ERR_NOT_FOUND;
+}
+
+static uint64_t junq_service_add_ttl(uint64_t now_ms, uint64_t ttl_ms)
+{
+    return (ttl_ms > UINT64_MAX - now_ms) ? UINT64_MAX : now_ms + ttl_ms;
+}
+
+junq_status junq_service_trust_pin(junq_service *service,
+                                   const junq_node_id *node_id,
+                                   uint32_t score, uint64_t ttl_ms,
+                                   uint64_t now_ms)
+{
+    uint64_t expires_ms = 0u;
+
+    if (service == NULL || node_id == NULL ||
+        junq_node_id_is_zero(node_id) ||
+        score > JUNQ_SERVICE_TRUST_MAX_SCORE ||
+        score < service->trust_min_score) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (ttl_ms == 0u) {
+        ttl_ms = service->trust_pin_ttl_ms;
+    }
+    if (ttl_ms != 0u) {
+        expires_ms = junq_service_add_ttl(now_ms, ttl_ms);
+    }
+    (void)junq_service_reputation_put(service, node_id, score, now_ms,
+                                      expires_ms, 1);
+    return JUNQ_OK;
+}
+
+junq_status junq_service_trust_revoke(junq_service *service,
+                                      const junq_node_id *node_id)
+{
+    junq_service_reputation_entry *entry;
+
+    if (service == NULL || node_id == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    entry = junq_service_reputation_lookup(service, node_id, 0u);
+    if (entry == NULL) {
+        return JUNQ_ERR_NOT_FOUND;
+    }
+    memset(entry, 0, sizeof(*entry));
+    junq_service_descriptor_remove(service, node_id);
+    return JUNQ_OK;
+}
+
+junq_status junq_service_trust_list(const junq_service *service,
+                                    uint64_t now_ms,
+                                    junq_service_reputation *out,
+                                    size_t cap, size_t *count)
+{
+    size_t i;
+    size_t written = 0u;
+
+    if (service == NULL || count == NULL ||
+        (cap != 0u && out == NULL)) {
+        return JUNQ_ERR_INVALID;
+    }
+    for (i = 0u; i < JUNQ_SERVICE_MAX_REPUTATIONS; i++) {
+        const junq_service_reputation_entry *entry =
+            &service->reputations[i];
+
+        if (!entry->used) {
+            continue;
+        }
+        if (entry->expires_ms != 0u && now_ms > entry->expires_ms) {
+            continue;
+        }
+        if (out != NULL && written < cap) {
+            memset(&out[written], 0, sizeof(out[written]));
+            out[written].node_id = entry->node_id;
+            out[written].score = entry->score;
+            out[written].updated_ms = entry->updated_ms;
+            out[written].expires_ms = entry->expires_ms;
+            out[written].pinned = entry->pinned;
+        }
+        written++;
+    }
+    *count = written;
+    return (cap != 0u && written > cap) ? JUNQ_ERR_LIMIT : JUNQ_OK;
+}
+
+static int junq_service_parse_dec(const char *text, size_t len,
+                                  uint64_t *out)
+{
+    uint64_t value = 0u;
+    size_t i;
+
+    if (text == NULL || out == NULL || len == 0u) {
+        return 0;
+    }
+    for (i = 0u; i < len; i++) {
+        uint64_t digit;
+
+        if (text[i] < '0' || text[i] > '9') {
+            return 0;
+        }
+        digit = (uint64_t)(text[i] - '0');
+        if (value > (UINT64_MAX - digit) / 10u) {
+            return 0;
+        }
+        value = value * 10u + digit;
+    }
+    *out = value;
+    return 1;
+}
+
+junq_status junq_service_trust_export(const junq_service *service,
+                                      uint64_t now_ms, uint8_t *out,
+                                      size_t cap, size_t *out_len)
+{
+    static const char header[] = "JRPT1\n";
+    size_t pos = sizeof(header) - 1u;
+    size_t i;
+
+    if (service == NULL || out == NULL || out_len == NULL ||
+        cap < sizeof(header) - 1u) {
+        return JUNQ_ERR_INVALID;
+    }
+    memcpy(out, header, sizeof(header) - 1u);
+    for (i = 0u; i < JUNQ_SERVICE_MAX_REPUTATIONS; i++) {
+        const junq_service_reputation_entry *entry =
+            &service->reputations[i];
+        char hex[JUNQ_NODE_ID_TEXT_SIZE];
+        char line[112];
+        int line_len;
+
+        if (!entry->used) {
+            continue;
+        }
+        if (entry->expires_ms != 0u && now_ms > entry->expires_ms) {
+            continue;
+        }
+        if (junq_node_id_to_hex(&entry->node_id, hex) != JUNQ_OK) {
+            continue;
+        }
+        line_len = snprintf(line, sizeof(line), "%s %u %llu %u\n", hex,
+                            (unsigned)entry->score,
+                            (unsigned long long)entry->expires_ms,
+                            entry->pinned ? 1u : 0u);
+        if (line_len <= 0 || (size_t)line_len >= sizeof(line) ||
+            pos + (size_t)line_len > cap) {
+            return JUNQ_ERR_LIMIT;
+        }
+        memcpy(out + pos, line, (size_t)line_len);
+        pos += (size_t)line_len;
+    }
+    *out_len = pos;
+    return JUNQ_OK;
+}
+
+junq_status junq_service_trust_import(junq_service *service,
+                                      const uint8_t *data, size_t len,
+                                      uint64_t now_ms)
+{
+    struct parsed_entry {
+        junq_node_id node_id;
+        uint32_t score;
+        uint64_t expires_ms;
+        int pinned;
+    } parsed[JUNQ_SERVICE_MAX_REPUTATIONS];
+    static const char header[] = "JRPT1\n";
+    size_t count = 0u;
+    size_t pos = sizeof(header) - 1u;
+    size_t i;
+
+    if (service == NULL || data == NULL ||
+        len < sizeof(header) - 1u || len > JUNQ_SERVICE_TRUST_EXPORT_MAX ||
+        memcmp(data, header, sizeof(header) - 1u) != 0) {
+        return JUNQ_ERR_INVALID;
+    }
+    while (pos < len) {
+        const uint8_t *line = data + pos;
+        const uint8_t *nl = memchr(line, '\n', len - pos);
+        char line_buf[112];
+        char *tokens[4];
+        size_t token_count = 0u;
+        size_t line_len;
+        char *p;
+        char hex[JUNQ_NODE_ID_TEXT_SIZE];
+        uint64_t score = 0u;
+        uint64_t expires = 0u;
+        uint64_t pinned = 0u;
+
+        if (nl == NULL || count >= JUNQ_SERVICE_MAX_REPUTATIONS) {
+            return JUNQ_ERR_INVALID;
+        }
+        line_len = (size_t)(nl - line);
+        if (line_len == 0u || line_len >= sizeof(line_buf)) {
+            return JUNQ_ERR_INVALID;
+        }
+        memcpy(line_buf, line, line_len);
+        line_buf[line_len] = '\0';
+        p = line_buf;
+        while (*p != '\0') {
+            if (*p == ' ' || token_count >= 4u) {
+                return JUNQ_ERR_INVALID;
+            }
+            tokens[token_count++] = p;
+            while (*p != '\0' && *p != ' ') {
+                p++;
+            }
+            if (*p == ' ') {
+                *p = '\0';
+                p++;
+                if (*p == '\0') {
+                    return JUNQ_ERR_INVALID;
+                }
+            }
+        }
+        if (token_count != 4u ||
+            strlen(tokens[0]) != JUNQ_NODE_ID_HEX_SIZE ||
+            !junq_service_parse_dec(tokens[1], strlen(tokens[1]), &score) ||
+            !junq_service_parse_dec(tokens[2], strlen(tokens[2]), &expires) ||
+            !junq_service_parse_dec(tokens[3], strlen(tokens[3]), &pinned) ||
+            score > JUNQ_SERVICE_TRUST_MAX_SCORE || pinned > 1u ||
+            (pinned == 0u && expires != 0u)) {
+            return JUNQ_ERR_INVALID;
+        }
+        memcpy(hex, tokens[0], JUNQ_NODE_ID_HEX_SIZE);
+        hex[JUNQ_NODE_ID_HEX_SIZE] = '\0';
+        if (junq_node_id_from_hex(&parsed[count].node_id, hex) != JUNQ_OK ||
+            junq_node_id_is_zero(&parsed[count].node_id)) {
+            return JUNQ_ERR_INVALID;
+        }
+        parsed[count].score = (uint32_t)score;
+        parsed[count].expires_ms = expires;
+        parsed[count].pinned = (int)pinned;
+        count++;
+        pos += line_len + 1u;
+    }
+    memset(service->reputations, 0, sizeof(service->reputations));
+    service->reputation_next = 0u;
+    for (i = 0u; i < count; i++) {
+        if (parsed[i].expires_ms != 0u && now_ms > parsed[i].expires_ms) {
+            continue;
+        }
+        (void)junq_service_reputation_put(
+            service, &parsed[i].node_id, parsed[i].score, now_ms,
+            parsed[i].expires_ms, parsed[i].pinned);
+    }
+    return JUNQ_OK;
 }
 
 junq_status junq_service_forward_descriptors(junq_service *service,
