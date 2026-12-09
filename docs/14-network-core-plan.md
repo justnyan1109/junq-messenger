@@ -165,17 +165,23 @@ typedef struct junq_transport_ops {
 
 Конкретика, которую зафиксируем на этапах 5–6:
 
-- `JUNQ_CELL_SIZE = 4096`; все DATA-ячейки одного размера.
+- `JUNQ_CELL_SIZE = 16384`; все DATA-ячейки одного размера. 4 KiB не
+  хватает на hybrid KEM ct и hybrid envelope.
 - Внешний заголовок: `version u8`, `type u8` (DATA/COVER/CONTROL),
-  `flags u16`, `cell_id[16]`, `ttl u8`, `layer_len u16`, MAC.
-- Внутри слоя: `next_hop[32]`, внутренняя ячейка или envelope, padding.
+  `flags u16`, `cell_id[16]`, `ttl u8`, `cipher_len u16`,
+  `kem_ct[1120]`, MAC.
+- Внутри слоя: `next_hop[32]`, `next_cell_id[16]`, `next_ttl u8`,
+  `next_kem_ct[1120]`, `inner_len u16`, optional route ticket, inner,
+  padding.
 - Padding — случайные байты; реальная длина и тип только в шифрованном слое.
 - Replay-окно по `cell_id` на каждом relay; TTL уменьшается на hop,
   `TTL=0` → drop + метрика.
-- Envelope: version, type, flags, sender_user[32], recipient_user[32],
-  message_id[32], created_at, expires_at, payload_len, payload.
-- Onion: 3 hop, stateless; X25519 + HKDF-SHA256 + ChaCha20-Poly1305 через
-  OpenSSL; доменное разделение на каждый слой; constant-time MAC; zeroize.
+- Envelope: version, type, flags, sender_user[32] (hash hybrid sign pk),
+  recipient_user[32] (hash hybrid KEM pk), message_id[16], created_at,
+  expires_at, kem_ct[1120], nonce, payload, hybrid signature.
+- Onion: 3 hop, stateless; X25519+ML-KEM-768 → HKDF-SHA256 →
+  ChaCha20-Poly1305; Ed25519+ML-DSA-65 подпись; доменное разделение на
+  каждый слой; constant-time MAC; zeroize.
 - Маршрут строится по `node_id` сервисных нод, не по user id.
 - Пользовательский адрес — отдельный identity key; в v0 хранится в
   contact-файле. Human-readable адрес — представление ключа, не новый
@@ -201,9 +207,10 @@ typedef struct junq_transport_ops {
 | Константа | Значение | Смысл |
 |---|---|---|
 | `JUNQ_NODE_ID_SIZE` | 32 | id узла |
-| `JUNQ_MAX_DATAGRAM` | 4096 | один channel payload |
-| `JUNQ_CELL_SIZE` | 4096 | ячейка |
+| `JUNQ_MAX_DATAGRAM` | 16384 | один channel payload |
+| `JUNQ_CELL_SIZE` | 16384 | PQ-ячейка |
 | `JUNQ_MAX_HOPS` | 8 | максимум hop'ов |
+| `JUNQ_ONION_MAX_HOPS` | 3 | onion v0 |
 | `JUNQ_MAX_PEERS` | 64 | peers на узел |
 | `JUNQ_MAX_QUEUE` | 64 | входящая/исходящая очередь |
 | `JUNQ_MAX_CONFIG_KEYS` | 64 | ключи конфига |
@@ -238,10 +245,10 @@ typedef struct junq_transport_ops {
 | 1 | status, clock, buf, config + unit | делается |
 | 2 | transport + loopback + integration | делается |
 | 3 | jnet adapter, 2/3 узла, map snapshot | **сделано**: `test_jnet_transport` |
-| 4 | роли, descriptor, подпись | следующий |
-| 5 | envelope + cell + replay + fuzz | после этапа 4 |
-| 6 | onion 3 hop | после этапа 5 |
-| 7 | CLI и демо 3+2 | после этапа 6 |
+| 4 | роли, descriptor, подпись | роли сделаны; descriptor/подпись — дальше |
+| 5 | envelope + cell + replay + fuzz | сделано, кроме fuzz |
+| 6 | onion 3 hop | сделано на loopback; jnet demo — дальше |
+| 7 | CLI и демо 3+2 | не сделано |
 
 ## 12. Файлы этого прохода
 

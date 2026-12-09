@@ -1,6 +1,19 @@
 # 16 — Onion, distributed seed and Argon2id payment
 
-Статус: план до кода. Расширяет `docs/14` после этапа 3.
+Статус: ядро и loopback-интеграция реализованы. Расширяет `docs/14`
+после этапа 3.
+
+Реализовано в коде:
+
+- hybrid PQ identity и envelope;
+- ячейка 16384 B, replay-окно, 3-hop onion build/peel;
+- seed commit/reveal с эпохами и fallback;
+- Argon2id route ticket (params 0/1);
+- `junq_service` + `junq_client`;
+- loopback E2E A → R1 → R2 → R3 → B (`test_e2e_onion`).
+
+Не реализовано: CLI-демо поверх jnet, подписанные descriptors, admission
+token, persistent identity, fuzz, cover/batching.
 
 ## 1. Цель
 
@@ -323,10 +336,16 @@ src/client/         client send
 
 ## 10. Acceptance
 
-- `ctest` зелёный, включая onion 3-hop и seed agreement.
-- Tampered cell/envelope отклоняется.
-- Replay и TTL=0 отклоняются.
-- Неверный Argon2id ticket отклоняется; params_id=0 в тестах.
-- 3 relay + 2 клиента: получатель видит plaintext, relay — нет.
-- `docs/16` обновлён фактическими параметрами и результатами бенчмарка.
-- В README честно написаны ограничения v0.
+Выполнено в loopback-тестах:
+
+- `ctest` зелёный, включая onion 3-hop и seed agreement;
+- tampered cell/envelope отклоняется;
+- replay и TTL=0 отклоняются;
+- неверный Argon2id ticket отклоняется; params_id=0 в тестах;
+- 3 relay + 2 клиента (B локально на R3): получатель видит plaintext,
+  relay пересылает только ciphertext;
+- `docs/16` обновлён параметрами и результатами бенчмарка;
+- README содержит честные ограничения v0.
+
+Осталось для полного demo: поднять 3 relay + 2 клиента как процессы
+поверх jnet, добавить CLI и подписанные descriptors.

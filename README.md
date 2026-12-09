@@ -40,25 +40,27 @@ jnet даёт:
 
 ## Статус
 
-Реализованы этапы 0–3 сетевого каркаса:
+Реализован сетевой каркас и PQ onion-путь:
 
-- библиотека `junq_core`: статусы, инъекция времени, буферы, конфиг,
-  `node_id`, роли, снимок карты;
-- транспортный интерфейс, loopback-адаптер и адаптер jnet с ограниченными
-  очередями, защитой от реентера и явными ошибками (`NO_ROUTE`, `AGAIN`,
-  `LIMIT`, `BUSY`);
-- jnet подключён как submodule `third_party/jnet` (коммит `3d9b01b`),
-  тесты jnet/tools отключены; `git clone --recursive` подтягивает его;
-- проверен A—B—C на loopback TCP: channel payload A→C через B, карта
-  содержит все три узла;
-- бинарники `junq-node`, `junq-client`, `junqctl` собираются и отвечают на
-  `--version` / `--help`;
-- unit- и integration-тесты, `ctest` зелёный.
+- `junq_core`: статусы, время, буферы, конфиг, роли, карта;
+- транспорт: loopback и jnet-адаптер, bounded queues, защита от реентера,
+  ошибки `NO_ROUTE`/`AGAIN`/`LIMIT`/`BUSY`;
+- jnet подключён как submodule `third_party/jnet` (коммит `3d9b01b`);
+- постквантовая identity: Ed25519+ML-DSA-65 и X25519+ML-KEM-768;
+- envelope 6671 B: hybrid KEM, ChaCha20-Poly1305, hybrid подпись, padding;
+- ячейка 16384 B, replay-окно, 3-hop onion с hybrid KEM на каждом слое;
+- минимальный seed-генератор: commit/reveal, эпохи, порог, fallback;
+- оплата маршрута: один Argon2id-тикет на 3-hop маршрут (params 0 для
+  тестов, params 1 — 64 MiB / t=10 / p=4, ~1.5 s на среднем телефоне);
+- `junq_service` и `junq_client`; loopback integration
+  A → R1 → R2 → R3 → B: relay пересылает ciphertext, получатель
+  расшифровывает, неверный PoW и replay отклоняются;
+- 16 тестов, `ctest` зелёный; A—B—C на jnet loopback TCP.
 
-Дальше: E2E onion-сообщения, минимальный распределённый seed-генератор и
-PoW-оплата onion-маршрута. План и ограничения —
-[`docs/16-onion-pow-plan.md`](docs/16-onion-pow-plan.md). Текущий статус
-jnet-сверки — [`docs/15-jnet-gaps.md`](docs/15-jnet-gaps.md).
+Пока не сделано: CLI-демо 3 ноды + 2 клиента поверх jnet, подписанные
+service descriptors, admission token, persistent identity, fuzz-таргеты.
+План и ограничения — [`docs/16-onion-pow-plan.md`](docs/16-onion-pow-plan.md);
+jnet-сверка — [`docs/15-jnet-gaps.md`](docs/15-jnet-gaps.md).
 
 ## Быстрый старт
 
