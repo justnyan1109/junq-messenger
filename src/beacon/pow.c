@@ -97,6 +97,17 @@ junq_status junq_pow_route_ticket(uint8_t params_id,
     return status;
 }
 
+int junq_pow_epoch_allowed(uint64_t latest_epoch, uint64_t ticket_epoch)
+{
+    if (ticket_epoch == latest_epoch) {
+        return 1;
+    }
+    if (latest_epoch != 0u && ticket_epoch == latest_epoch - 1u) {
+        return 1;
+    }
+    return 0;
+}
+
 junq_status junq_pow_route_verify(uint8_t params_id,
                                   const uint8_t seed[JUNQ_HASH_SIZE],
                                   const uint8_t route_id[16],

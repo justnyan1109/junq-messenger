@@ -52,6 +52,12 @@ junq_status junq_pow_route_verify(uint8_t params_id,
                                   const uint8_t client_id[32],
                                   const uint8_t ticket[JUNQ_HASH_SIZE]);
 
+/*
+ * PoW epoch window: the current finalized seed epoch and the previous one
+ * are accepted. latest_epoch == 0 accepts only epoch 0.
+ */
+int junq_pow_epoch_allowed(uint64_t latest_epoch, uint64_t ticket_epoch);
+
 #ifdef __cplusplus
 }
 #endif

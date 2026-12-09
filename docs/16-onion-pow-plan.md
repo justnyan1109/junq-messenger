@@ -29,8 +29,15 @@ token, persistent identity, fuzz, cover/batching.
 ## 2. Честные ограничения v0
 
 - Первый relay видит отправителя и время отправки.
+- Финальный relay знает, что он финальный, и видит destination service.
 - `cipher_len` ячейки убывает с каждым слоем: глубина onion видна.
+- Заголовок envelope (`sender_user`, `recipient_user`) виден финальному
+  relay; это хеши, но метаданные.
 - Глобальный наблюдатель не покрыт.
+- Нет circuit handshake и нет постоянного per-route circuit. jnet держит
+  постоянные TCP-линки, но onion-ячейки идут как датаграммы по `next_hop`.
+- **Cover/noise пока нет.** Нельзя называть текущий трафик неотличимым:
+  реальные и пустые интервалы различаются по времени и размеру.
 - Argon2id-тикет проверяет только входной relay. Прямая инъекция в
   следующий hop может обойти оплату. Admission token/circuit handshake —
   позже.
@@ -132,11 +139,13 @@ grinding 2^bits попыток сделал бы оплату неприемле
 
 ### 4.1. Эпоха
 
-- `epoch_ms = 12000` по умолчанию (10–15 s допустимо); в тестах 1000 ms.
+- `epoch_ms = 15000` фиксировано (15 s); в тестах 1000 ms.
 - `epoch = now_ms / epoch_ms`.
 - commit-фаза: начало эпохи.
 - reveal-фаза: середина эпохи.
 - финализация: конец эпохи.
+- PoW принимает seed текущей финализированной эпохи (`latest`) и
+  предыдущей (`latest - 1`); более старые и будущие отклоняются.
 
 ### 4.2. Сообщения
 
@@ -289,8 +298,8 @@ padding    random до JUNQ_ENVELOPE_PLAINTEXT_SIZE
 5. Отправляет cell первому relay через `JUNQ_CHANNEL_CELL`.
 6. Входной relay:
    - проверяет cell/replay/ttl/AEAD;
-   - видит `route_ticket`, проверяет seed по `epoch`, params_id и
-     Argon2id constant-time;
+   - видит `route_ticket`, проверяет, что `epoch` равен latest или
+     latest-1, затем seed/params_id/Argon2id constant-time;
    - кэширует `route_id` до конца эпохи;
    - пересылает следующий cell.
 7. Следующие relay не считают Argon2id; проверяют AEAD/replay/ttl.
@@ -334,7 +343,29 @@ src/client/         client send
    сообщение через onion, relay-логи без plaintext.
 8. CLI/demo — после стабильных тестов.
 
-## 10. Acceptance
+## 10. Cover, circuit and persistent links
+
+Текущее состояние:
+
+- jnet-линки между сервисными нодами постоянные (TCP + reconnect), но это
+  не circuit: `junq` отправляет каждую onion-ячейку как датаграмму.
+- Cover/noise не реализованы. Простой `type=COVER` в открытом заголовке
+  был бы отличим, поэтому такой вариант не годится.
+- Реальные сообщения идут без батчинга; интервалы видны.
+
+План:
+
+1. Cover-ячейки должны быть **валидными onion-ячейками** того же размера:
+   случайный 3-hop маршрут, случайный cover envelope, финальный узел
+   дропает. Промежуточный relay не отличает cover от DATA.
+2. Планировщик: фиксированный интервал и jitter; отправка cover даже без
+   реального трафика; батчинг реальных ячеек в тот же тик.
+3. Circuit handshake: состояние на relay, отдельный admission token,
+   чтобы закрыть обход Argon2id и убрать `cipher_len`-утечку глубины.
+4. Пока этого нет, в README/доках писать: приватность неполная, первый
+   relay видит отправителя, финальный — destination service.
+
+## 11. Acceptance
 
 Выполнено в loopback-тестах:
 

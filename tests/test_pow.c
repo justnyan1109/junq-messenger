@@ -78,5 +78,12 @@ int main(void)
                                              route_id, client_id, ticket),
                        JUNQ_ERR_INVALID);
 
+    JUNQ_TEST_CHECK(junq_pow_epoch_allowed(5u, 5u));
+    JUNQ_TEST_CHECK(junq_pow_epoch_allowed(5u, 4u));
+    JUNQ_TEST_CHECK(!junq_pow_epoch_allowed(5u, 3u));
+    JUNQ_TEST_CHECK(!junq_pow_epoch_allowed(5u, 6u));
+    JUNQ_TEST_CHECK(junq_pow_epoch_allowed(0u, 0u));
+    JUNQ_TEST_CHECK(!junq_pow_epoch_allowed(0u, 1u));
+
     return junq_test_finish("test_pow");
 }

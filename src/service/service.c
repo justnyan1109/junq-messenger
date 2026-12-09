@@ -77,6 +77,8 @@ static junq_status junq_service_check_pow(
     const junq_route_ticket *ticket)
 {
     uint8_t seed[JUNQ_BEACON_SEED_SIZE];
+    uint8_t latest_seed[JUNQ_BEACON_SEED_SIZE];
+    uint64_t latest_epoch = 0u;
     int fallback = 0;
     junq_status status;
 
@@ -92,8 +94,20 @@ static junq_status junq_service_check_pow(
         service->stats.pow_fail++;
         return JUNQ_ERR_POW;
     }
-    status = junq_beacon_seed_for_epoch(service->beacon, ticket->epoch, seed,
-                                        &fallback);
+    status = junq_beacon_latest_seed(service->beacon, &latest_epoch,
+                                     latest_seed, &fallback);
+    if (status != JUNQ_OK ||
+        !junq_pow_epoch_allowed(latest_epoch, ticket->epoch)) {
+        service->stats.pow_fail++;
+        return JUNQ_ERR_POW;
+    }
+    if (ticket->epoch == latest_epoch) {
+        memcpy(seed, latest_seed, sizeof(seed));
+        status = JUNQ_OK;
+    } else {
+        status = junq_beacon_seed_for_epoch(service->beacon, ticket->epoch,
+                                            seed, &fallback);
+    }
     if (status != JUNQ_OK) {
         service->stats.pow_fail++;
         return JUNQ_ERR_POW;

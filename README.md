@@ -134,11 +134,15 @@ ctest --test-dir build --output-on-failure
 ## Ограничения
 
 - Это не Tor и не Nym: анонимность уровня Tor не обещается.
-- В onion v0 первый relay видит отправителя.
+- В onion v0 первый relay видит отправителя, финальный знает, что он
+  финальный, а `cipher_len` выдаёт глубину.
+- Нет circuit handshake и per-route circuit; jnet-линки постоянные, но
+  onion-ячейки идут датаграммами.
+- Cover/noise пока нет: интервалы реального трафика видны.
 - Размеры и время отправки видны наблюдателю.
 - Глобальный пассивный/активный наблюдатель не покрыт.
 - Приватность по умолчанию `off`: без cover, батчинга и лишних задержек.
-- Onion v0 stateless: нет circuit handshake, receipts в `strong` отключены.
+- Onion v0 stateless: receipts в `strong` отключены.
 
 ## Порядок чтения
 

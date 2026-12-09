@@ -294,6 +294,10 @@ int main(void)
         }
     }
 
+    /* Finalize epoch 2 so epoch 1 becomes the allowed previous PoW epoch. */
+    tick_seeds(&seed, &manual, 2500u);
+    tick_seeds(&seed, &manual, 3000u);
+
     /* Bad Argon2id ticket must be rejected at the entry relay. */
     memset(&bad_ticket, 0, sizeof(bad_ticket));
     JUNQ_TEST_CHECK_EQ(junq_random(bad_ticket.route_id,
@@ -313,7 +317,7 @@ int main(void)
                                            JUNQ_CHANNEL_CELL, cell.bytes,
                                            JUNQ_CELL_SIZE),
                        JUNQ_OK);
-    pump_rounds(&seed, 2500u, 50u);
+    pump_rounds(&seed, 3000u, 50u);
     JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 1u);
     {
         const junq_service_stats *r1 = junq_service_stats_get(services[IDX_R1]);
@@ -346,13 +350,13 @@ int main(void)
                                            JUNQ_CHANNEL_CELL, cell.bytes,
                                            JUNQ_CELL_SIZE),
                        JUNQ_OK);
-    pump_until(&seed, 2500u, &recipient_ctx.count, 2u, 200u);
+    pump_until(&seed, 3000u, &recipient_ctx.count, 2u, 200u);
     JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 2u);
     JUNQ_TEST_CHECK_EQ(junq_transport_send(transports[IDX_A], &ids[IDX_R1],
                                            JUNQ_CHANNEL_CELL, cell.bytes,
                                            JUNQ_CELL_SIZE),
                        JUNQ_OK);
-    pump_rounds(&seed, 2500u, 50u);
+    pump_rounds(&seed, 3000u, 50u);
     JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 2u);
     {
         const junq_service_stats *r1 = junq_service_stats_get(services[IDX_R1]);
