@@ -1,0 +1,18 @@
+#ifndef JUNQ_JUNQ_H
+#define JUNQ_JUNQ_H
+
+#include "junq/buf.h"
+#include "junq/clock.h"
+#include "junq/config.h"
+#include "junq/map.h"
+#include "junq/node_id.h"
+#include "junq/roles.h"
+#include "junq/status.h"
+#include "junq/transport.h"
+
+#define JUNQ_VERSION_MAJOR 0
+#define JUNQ_VERSION_MINOR 1
+#define JUNQ_VERSION_PATCH 0
+#define JUNQ_VERSION_STRING "0.1.0"
+
+#endif /* JUNQ_JUNQ_H */
