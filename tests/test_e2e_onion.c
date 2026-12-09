@@ -1,0 +1,385 @@
+#include "junq/beacon.h"
+#include "junq/client.h"
+#include "junq/envelope.h"
+#include "junq/onion.h"
+#include "junq/pow.h"
+#include "junq/service.h"
+#include "junq/transport.h"
+
+#include <string.h>
+
+#include "test.h"
+
+#define NODE_COUNT 4u
+#define IDX_A 0u
+#define IDX_R1 1u
+#define IDX_R2 2u
+#define IDX_R3 3u
+
+typedef struct seed_net {
+    junq_beacon *beacons[NODE_COUNT];
+    junq_transport *transports[NODE_COUNT];
+    junq_node_id ids[NODE_COUNT];
+    size_t count;
+    size_t self;
+} seed_net;
+
+typedef struct recipient_ctx_t {
+    junq_identity recipient;
+    junq_identity sender;
+    unsigned count;
+    junq_status last_status;
+    uint8_t data[256];
+    size_t len;
+    junq_node_id prev_hop;
+} recipient_ctx_t;
+
+static junq_node_id make_id(uint8_t tag)
+{
+    junq_node_id id = {{0u}};
+
+    id.bytes[0] = 0xC0u;
+    id.bytes[31] = tag;
+    return id;
+}
+
+static void seed_broadcast(void *ctx, const uint8_t *data, size_t len)
+{
+    seed_net *net = (seed_net *)ctx;
+    size_t i;
+
+    for (i = 0u; i < net->count; i++) {
+        if (i != net->self) {
+            (void)junq_transport_send(net->transports[net->self],
+                                      &net->ids[i], JUNQ_CHANNEL_CONTROL,
+                                      data, len);
+        }
+    }
+}
+
+static void pump_rounds(seed_net *net, uint64_t now_ms, unsigned rounds)
+{
+    unsigned r;
+    size_t i;
+
+    for (r = 0u; r < rounds; r++) {
+        for (i = 0u; i < net->count; i++) {
+            (void)junq_transport_poll(net->transports[i], now_ms, 64u);
+        }
+    }
+}
+
+static void pump_until(seed_net *net, uint64_t now_ms, unsigned *counter,
+                       unsigned want, unsigned max_rounds)
+{
+    unsigned r;
+
+    for (r = 0u; r < max_rounds && *counter < want; r++) {
+        pump_rounds(net, now_ms, 1u);
+    }
+}
+
+static void tick_seeds(seed_net *net, junq_manual_clock *manual,
+                       uint64_t now_ms)
+{
+    size_t i;
+
+    junq_manual_clock_set(manual, now_ms);
+    for (i = 0u; i < net->count; i++) {
+        net->self = i;
+        JUNQ_TEST_CHECK_EQ(junq_beacon_tick(net->beacons[i], now_ms), JUNQ_OK);
+    }
+    pump_rounds(net, now_ms, 8u);
+}
+
+static void on_recipient(void *ctx, const junq_node_id *prev_hop,
+                         const uint8_t *envelope, size_t len, uint64_t now_ms)
+{
+    recipient_ctx_t *recipient = (recipient_ctx_t *)ctx;
+    size_t out_len = 0u;
+
+    if (prev_hop == NULL || envelope == NULL ||
+        len != JUNQ_ENVELOPE_SIZE) {
+        recipient->last_status = JUNQ_ERR_INVALID;
+        return;
+    }
+    recipient->last_status = junq_envelope_open(
+        &recipient->recipient, recipient->sender.sign_pk, envelope, now_ms,
+        recipient->data, sizeof(recipient->data), &out_len, NULL);
+    if (recipient->last_status == JUNQ_OK) {
+        recipient->count++;
+        recipient->len = out_len;
+        recipient->prev_hop = *prev_hop;
+    }
+}
+
+static void make_route(junq_onion_route *route, const junq_node_id *ids,
+                       const junq_identity *identities)
+{
+    size_t i;
+
+    memset(route, 0, sizeof(*route));
+    route->hop_count = 3u;
+    for (i = 0u; i < 3u; i++) {
+        route->hops[i].node_id = ids[IDX_R1 + i];
+        memcpy(route->hops[i].kem_pk, identities[IDX_R1 + i].kem_pk,
+               JUNQ_HYBRID_KEM_PUBLIC_SIZE);
+    }
+}
+
+int main(void)
+{
+    junq_loopback_net *net = NULL;
+    junq_transport *transports[NODE_COUNT] = {NULL, NULL, NULL, NULL};
+    junq_service *services[NODE_COUNT] = {NULL, NULL, NULL, NULL};
+    junq_beacon *beacons[NODE_COUNT] = {NULL, NULL, NULL, NULL};
+    junq_client *client = NULL;
+    junq_identity identities[NODE_COUNT];
+    junq_identity recipient;
+    junq_manual_clock manual;
+    junq_clock clock;
+    seed_net seed;
+    recipient_ctx_t recipient_ctx;
+    junq_onion_route route;
+    junq_node_id ids[NODE_COUNT];
+    uint8_t seed_epoch1[JUNQ_BEACON_SEED_SIZE];
+    uint8_t seed_other[JUNQ_BEACON_SEED_SIZE];
+    uint8_t route_id[JUNQ_ROUTE_ID_SIZE];
+    uint8_t envelope[JUNQ_ENVELOPE_SIZE];
+    junq_cell cell;
+    junq_route_ticket bad_ticket;
+    junq_route_ticket good_ticket;
+    size_t i;
+    uint64_t latest_epoch = 0u;
+    int fallback = 0;
+    static const char message[] = "post-quantum onion through three relays";
+
+    memset(identities, 0, sizeof(identities));
+    memset(&recipient, 0, sizeof(recipient));
+    memset(&seed, 0, sizeof(seed));
+    memset(&recipient_ctx, 0, sizeof(recipient_ctx));
+    memset(&route, 0, sizeof(route));
+
+    JUNQ_TEST_CHECK_EQ(junq_crypto_init(), JUNQ_OK);
+    net = junq_loopback_net_new(8u);
+    JUNQ_TEST_CHECK(net != NULL);
+    if (net == NULL) {
+        goto cleanup;
+    }
+    junq_manual_clock_init(&manual, 0u);
+    JUNQ_TEST_CHECK_EQ(junq_manual_clock_as_clock(&manual, &clock), JUNQ_OK);
+
+    seed.count = NODE_COUNT;
+    for (i = 0u; i < NODE_COUNT; i++) {
+        junq_beacon_config beacon_config;
+        junq_role_flags roles =
+            (i == IDX_A) ? JUNQ_ROLE_CLIENT : JUNQ_ROLE_RELAY;
+
+        JUNQ_TEST_CHECK_EQ(junq_identity_generate(&identities[i]), JUNQ_OK);
+        ids[i] = make_id((uint8_t)(1u + i));
+        transports[i] = junq_loopback_transport_new(net, &ids[i], roles);
+        JUNQ_TEST_CHECK(transports[i] != NULL);
+        if (transports[i] == NULL) {
+            goto cleanup;
+        }
+        seed.ids[i] = ids[i];
+        seed.transports[i] = transports[i];
+
+        JUNQ_TEST_CHECK_EQ(junq_beacon_config_default(&ids[i],
+                                                      &beacon_config),
+                           JUNQ_OK);
+        beacon_config.epoch_ms = 1000u;
+        beacon_config.threshold = 2u;
+        beacon_config.max_participants = NODE_COUNT;
+        beacons[i] = junq_beacon_new(&beacon_config, seed_broadcast, &seed);
+        JUNQ_TEST_CHECK(beacons[i] != NULL);
+        if (beacons[i] == NULL) {
+            goto cleanup;
+        }
+        seed.beacons[i] = beacons[i];
+    }
+    JUNQ_TEST_CHECK_EQ(junq_identity_generate(&recipient), JUNQ_OK);
+    recipient_ctx.recipient = recipient;
+    recipient_ctx.sender = identities[IDX_A];
+
+    for (i = 0u; i < NODE_COUNT; i++) {
+        junq_service_config service_config;
+
+        memset(&service_config, 0, sizeof(service_config));
+        service_config.identity = &identities[i];
+        service_config.transport = transports[i];
+        service_config.roles = (i == IDX_A) ? JUNQ_ROLE_CLIENT
+                                            : JUNQ_ROLE_RELAY;
+        service_config.beacon = beacons[i];
+        service_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
+        service_config.require_pow = (i == IDX_A) ? 0 : 1;
+        service_config.clock = clock;
+        if (i == IDX_R3) {
+            service_config.on_envelope = on_recipient;
+            service_config.ctx = &recipient_ctx;
+        }
+        services[i] = junq_service_new(&service_config);
+        JUNQ_TEST_CHECK(services[i] != NULL);
+        if (services[i] == NULL) {
+            goto cleanup;
+        }
+    }
+
+    {
+        junq_client_config client_config;
+
+        memset(&client_config, 0, sizeof(client_config));
+        client_config.identity = &identities[IDX_A];
+        client_config.transport = transports[IDX_A];
+        client_config.beacon = beacons[IDX_A];
+        client_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
+        client_config.ttl_ms = 60000u;
+        client = junq_client_new(&client_config);
+        JUNQ_TEST_CHECK(client != NULL);
+        if (client == NULL) {
+            goto cleanup;
+        }
+    }
+
+    tick_seeds(&seed, &manual, 1000u);
+    tick_seeds(&seed, &manual, 1500u);
+    tick_seeds(&seed, &manual, 2000u);
+
+    for (i = 0u; i < NODE_COUNT; i++) {
+        fallback = -1;
+        JUNQ_TEST_CHECK_EQ(junq_beacon_latest_seed(beacons[i], &latest_epoch,
+                                                   seed_other, &fallback),
+                           JUNQ_OK);
+        JUNQ_TEST_CHECK_EQ(latest_epoch, 1u);
+        JUNQ_TEST_CHECK_EQ(fallback, 0);
+        if (i == 0u) {
+            memcpy(seed_epoch1, seed_other, sizeof(seed_epoch1));
+        } else {
+            JUNQ_TEST_CHECK(junq_ct_equal(seed_epoch1, seed_other,
+                                          JUNQ_BEACON_SEED_SIZE));
+        }
+    }
+
+    make_route(&route, ids, identities);
+    junq_manual_clock_set(&manual, 2500u);
+    JUNQ_TEST_CHECK_EQ(junq_client_send_onion(
+                           client, &route, recipient.kem_pk,
+                           (const uint8_t *)message, sizeof(message) - 1u,
+                           2500u, route_id),
+                       JUNQ_OK);
+    pump_until(&seed, 2500u, &recipient_ctx.count, 1u, 200u);
+    JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 1u);
+    JUNQ_TEST_CHECK_EQ(recipient_ctx.last_status, JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(recipient_ctx.len, sizeof(message) - 1u);
+    JUNQ_TEST_CHECK(memcmp(recipient_ctx.data, message,
+                           sizeof(message) - 1u) == 0);
+    JUNQ_TEST_CHECK(junq_node_id_equal(&recipient_ctx.prev_hop, &ids[IDX_R2]));
+
+    {
+        const junq_service_stats *r1 = junq_service_stats_get(services[IDX_R1]);
+        const junq_service_stats *r2 = junq_service_stats_get(services[IDX_R2]);
+        const junq_service_stats *r3 = junq_service_stats_get(services[IDX_R3]);
+
+        JUNQ_TEST_CHECK(r1 != NULL && r2 != NULL && r3 != NULL);
+        if (r1 != NULL && r2 != NULL && r3 != NULL) {
+            JUNQ_TEST_CHECK(r1->pow_ok >= 1u);
+            JUNQ_TEST_CHECK_EQ(r1->pow_fail, 0u);
+            JUNQ_TEST_CHECK(r1->forwarded >= 1u);
+            JUNQ_TEST_CHECK_EQ(r1->delivered, 0u);
+            JUNQ_TEST_CHECK_EQ(r2->pow_ok, 0u);
+            JUNQ_TEST_CHECK(r2->forwarded >= 1u);
+            JUNQ_TEST_CHECK_EQ(r2->delivered, 0u);
+            JUNQ_TEST_CHECK_EQ(r3->pow_ok, 0u);
+            JUNQ_TEST_CHECK_EQ(r3->delivered, 1u);
+        }
+    }
+
+    /* Bad Argon2id ticket must be rejected at the entry relay. */
+    memset(&bad_ticket, 0, sizeof(bad_ticket));
+    JUNQ_TEST_CHECK_EQ(junq_random(bad_ticket.route_id,
+                                   JUNQ_ROUTE_ID_SIZE),
+                       JUNQ_OK);
+    bad_ticket.epoch = 1u;
+    bad_ticket.params_id = JUNQ_POW_PARAMS_TEST;
+    JUNQ_TEST_CHECK_EQ(junq_envelope_seal(
+                           &identities[IDX_A], recipient.kem_pk,
+                           JUNQ_ENVELOPE_DATA, 0u, (const uint8_t *)"bad", 3u,
+                           2500u, 0u, NULL, envelope),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_onion_build(&route, envelope, sizeof(envelope),
+                                        &bad_ticket, &cell),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_transport_send(transports[IDX_A], &ids[IDX_R1],
+                                           JUNQ_CHANNEL_CELL, cell.bytes,
+                                           JUNQ_CELL_SIZE),
+                       JUNQ_OK);
+    pump_rounds(&seed, 2500u, 50u);
+    JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 1u);
+    {
+        const junq_service_stats *r1 = junq_service_stats_get(services[IDX_R1]);
+
+        JUNQ_TEST_CHECK(r1 != NULL && r1->pow_fail >= 1u);
+    }
+
+    /* Replay of the same outer cell must be dropped at the entry relay. */
+    memset(&good_ticket, 0, sizeof(good_ticket));
+    JUNQ_TEST_CHECK_EQ(junq_random(good_ticket.route_id,
+                                   JUNQ_ROUTE_ID_SIZE),
+                       JUNQ_OK);
+    good_ticket.epoch = 1u;
+    good_ticket.params_id = JUNQ_POW_PARAMS_TEST;
+    JUNQ_TEST_CHECK_EQ(junq_pow_route_ticket(
+                           good_ticket.params_id, seed_epoch1,
+                           good_ticket.route_id, ids[IDX_A].bytes,
+                           good_ticket.ticket),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_envelope_seal(
+                           &identities[IDX_A], recipient.kem_pk,
+                           JUNQ_ENVELOPE_DATA, 0u,
+                           (const uint8_t *)"replay", 6u, 2500u, 0u, NULL,
+                           envelope),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_onion_build(&route, envelope, sizeof(envelope),
+                                        &good_ticket, &cell),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_transport_send(transports[IDX_A], &ids[IDX_R1],
+                                           JUNQ_CHANNEL_CELL, cell.bytes,
+                                           JUNQ_CELL_SIZE),
+                       JUNQ_OK);
+    pump_until(&seed, 2500u, &recipient_ctx.count, 2u, 200u);
+    JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 2u);
+    JUNQ_TEST_CHECK_EQ(junq_transport_send(transports[IDX_A], &ids[IDX_R1],
+                                           JUNQ_CHANNEL_CELL, cell.bytes,
+                                           JUNQ_CELL_SIZE),
+                       JUNQ_OK);
+    pump_rounds(&seed, 2500u, 50u);
+    JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 2u);
+    {
+        const junq_service_stats *r1 = junq_service_stats_get(services[IDX_R1]);
+
+        JUNQ_TEST_CHECK(r1 != NULL && r1->replay_drops >= 1u);
+    }
+
+cleanup:
+    junq_client_free(client);
+    for (i = NODE_COUNT; i-- > 0u;) {
+        junq_service_free(services[i]);
+        services[i] = NULL;
+    }
+    for (i = NODE_COUNT; i-- > 0u;) {
+        junq_transport_destroy(transports[i]);
+        transports[i] = NULL;
+    }
+    junq_loopback_net_free(net);
+    for (i = NODE_COUNT; i-- > 0u;) {
+        junq_beacon_free(beacons[i]);
+        beacons[i] = NULL;
+    }
+    for (i = 0u; i < NODE_COUNT; i++) {
+        junq_identity_clear(&identities[i]);
+    }
+    junq_identity_clear(&recipient);
+    junq_identity_clear(&recipient_ctx.recipient);
+    junq_identity_clear(&recipient_ctx.sender);
+    return junq_test_finish("test_e2e_onion");
+}

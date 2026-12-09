@@ -13,8 +13,8 @@
 extern "C" {
 #endif
 
-/* One datagram must fit into a fixed v0 cell. */
-#define JUNQ_MAX_DATAGRAM 4096u
+/* One datagram must fit into a fixed v0 PQ cell. */
+#define JUNQ_MAX_DATAGRAM 16384u
 
 /* Bounded inbound/outbound queue per node. */
 #define JUNQ_MAX_QUEUE 64u

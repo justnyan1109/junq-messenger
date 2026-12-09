@@ -1,8 +1,10 @@
 #ifndef JUNQ_JUNQ_H
 #define JUNQ_JUNQ_H
 
+#include "junq/beacon.h"
 #include "junq/buf.h"
 #include "junq/cell.h"
+#include "junq/client.h"
 #include "junq/clock.h"
 #include "junq/config.h"
 #include "junq/crypto.h"
@@ -11,8 +13,10 @@
 #include "junq/map.h"
 #include "junq/node_id.h"
 #include "junq/onion.h"
+#include "junq/pow.h"
 #include "junq/replay.h"
 #include "junq/roles.h"
+#include "junq/service.h"
 #include "junq/status.h"
 #include "junq/transport.h"
 

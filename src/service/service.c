@@ -1,0 +1,284 @@
+#include "junq/service.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "junq/cell.h"
+#include "junq/onion.h"
+#include "junq/pow.h"
+
+typedef struct junq_service_admission {
+    uint8_t route_id[JUNQ_ROUTE_ID_SIZE];
+    uint64_t epoch;
+    int used;
+} junq_service_admission;
+
+struct junq_service {
+    junq_identity identity;
+    junq_transport *transport;
+    junq_role_flags roles;
+    junq_beacon *beacon;
+    uint8_t pow_params_id;
+    int require_pow;
+    junq_clock clock;
+    junq_service_envelope_fn on_envelope;
+    void *ctx;
+    junq_replay_window cell_replay;
+    junq_service_admission admissions[JUNQ_SERVICE_ADMISSION_CACHE];
+    size_t admission_next;
+    junq_service_stats stats;
+};
+
+static junq_status junq_service_now(junq_service *service, uint64_t *out_now)
+{
+    if (service->clock.now_ms == NULL) {
+        junq_status status = junq_clock_system(&service->clock);
+
+        if (status != JUNQ_OK) {
+            return status;
+        }
+    }
+    return junq_clock_now_ms(&service->clock, out_now);
+}
+
+static int junq_service_admitted(junq_service *service,
+                                 const uint8_t route_id[JUNQ_ROUTE_ID_SIZE],
+                                 uint64_t epoch)
+{
+    size_t i;
+
+    for (i = 0u; i < JUNQ_SERVICE_ADMISSION_CACHE; i++) {
+        if (service->admissions[i].used &&
+            service->admissions[i].epoch == epoch &&
+            memcmp(service->admissions[i].route_id, route_id,
+                   JUNQ_ROUTE_ID_SIZE) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void junq_service_admit(junq_service *service,
+                               const uint8_t route_id[JUNQ_ROUTE_ID_SIZE],
+                               uint64_t epoch)
+{
+    junq_service_admission *entry =
+        &service->admissions[service->admission_next];
+
+    memcpy(entry->route_id, route_id, JUNQ_ROUTE_ID_SIZE);
+    entry->epoch = epoch;
+    entry->used = 1;
+    service->admission_next =
+        (service->admission_next + 1u) % JUNQ_SERVICE_ADMISSION_CACHE;
+}
+
+static junq_status junq_service_check_pow(
+    junq_service *service, const junq_node_id *src,
+    const junq_route_ticket *ticket)
+{
+    uint8_t seed[JUNQ_BEACON_SEED_SIZE];
+    int fallback = 0;
+    junq_status status;
+
+    if (!service->require_pow) {
+        return JUNQ_OK;
+    }
+    if (service->beacon == NULL) {
+        service->stats.pow_fail++;
+        return JUNQ_ERR_POW;
+    }
+    if (ticket->params_id != service->pow_params_id ||
+        junq_pow_params_get(ticket->params_id) == NULL) {
+        service->stats.pow_fail++;
+        return JUNQ_ERR_POW;
+    }
+    status = junq_beacon_seed_for_epoch(service->beacon, ticket->epoch, seed,
+                                        &fallback);
+    if (status != JUNQ_OK) {
+        service->stats.pow_fail++;
+        return JUNQ_ERR_POW;
+    }
+    if (junq_service_admitted(service, ticket->route_id, ticket->epoch)) {
+        service->stats.pow_ok++;
+        return JUNQ_OK;
+    }
+    status = junq_pow_route_verify(ticket->params_id, seed, ticket->route_id,
+                                   src->bytes, ticket->ticket);
+    if (status != JUNQ_OK) {
+        service->stats.pow_fail++;
+        return JUNQ_ERR_POW;
+    }
+    junq_service_admit(service, ticket->route_id, ticket->epoch);
+    service->stats.pow_ok++;
+    return JUNQ_OK;
+}
+
+junq_status junq_service_on_cell(junq_service *service,
+                                 const junq_node_id *src,
+                                 const uint8_t *data, size_t len,
+                                 uint64_t now_ms)
+{
+    junq_cell_header header;
+    const uint8_t *cipher = NULL;
+    size_t cipher_len = 0u;
+    junq_cell cell;
+    junq_onion_peeled peeled;
+    junq_status status;
+
+    if (service == NULL || src == NULL || data == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (len != JUNQ_CELL_SIZE) {
+        service->stats.cells_dropped++;
+        return JUNQ_ERR_INVALID;
+    }
+    service->stats.cells_rx++;
+
+    status = junq_cell_parse(data, len, &header, &cipher, &cipher_len);
+    if (status != JUNQ_OK) {
+        service->stats.cells_dropped++;
+        return status;
+    }
+    (void)cipher;
+    (void)cipher_len;
+
+    if (header.type == JUNQ_CELL_COVER) {
+        service->stats.cells_dropped++;
+        return JUNQ_OK;
+    }
+    if (header.type != JUNQ_CELL_DATA) {
+        service->stats.cells_dropped++;
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+
+    status = junq_replay_check(&service->cell_replay, header.cell_id, now_ms);
+    if (status != JUNQ_OK) {
+        if (status == JUNQ_ERR_REPLAY) {
+            service->stats.replay_drops++;
+        }
+        service->stats.cells_dropped++;
+        return status;
+    }
+
+    memcpy(cell.bytes, data, JUNQ_CELL_SIZE);
+    status = junq_onion_peel(&service->identity, &cell, &peeled);
+    if (status != JUNQ_OK) {
+        if (status == JUNQ_ERR_TTL) {
+            service->stats.ttl_drops++;
+        }
+        service->stats.cells_dropped++;
+        return status;
+    }
+
+    if (peeled.has_ticket) {
+        status = junq_service_check_pow(service, src, &peeled.ticket);
+        if (status != JUNQ_OK) {
+            service->stats.cells_dropped++;
+            return status;
+        }
+    }
+
+    if (peeled.is_final) {
+        if (service->on_envelope == NULL) {
+            service->stats.cells_dropped++;
+            return JUNQ_ERR_STATE;
+        }
+        service->on_envelope(service->ctx, src, peeled.payload,
+                             peeled.payload_len, now_ms);
+        service->stats.delivered++;
+        return JUNQ_OK;
+    }
+
+    if ((service->roles & JUNQ_ROLE_RELAY) == 0u) {
+        service->stats.cells_dropped++;
+        return JUNQ_ERR_ROLE;
+    }
+    status = junq_transport_send(service->transport, &peeled.next_hop,
+                                 JUNQ_CHANNEL_CELL, peeled.next_cell.bytes,
+                                 JUNQ_CELL_SIZE);
+    if (status != JUNQ_OK) {
+        service->stats.cells_dropped++;
+        return status;
+    }
+    service->stats.cells_tx++;
+    service->stats.forwarded++;
+    return JUNQ_OK;
+}
+
+static void junq_service_recv(void *ctx, const junq_node_id *src,
+                              uint32_t channel, const uint8_t *data,
+                              size_t len)
+{
+    junq_service *service = (junq_service *)ctx;
+    uint64_t now_ms = 0u;
+
+    if (service == NULL || src == NULL || data == NULL) {
+        return;
+    }
+    if (channel == JUNQ_CHANNEL_CONTROL) {
+        if (service->beacon != NULL) {
+            (void)junq_beacon_on_message(service->beacon, src, data, len);
+        }
+        return;
+    }
+    if (channel != JUNQ_CHANNEL_CELL) {
+        return;
+    }
+    if (junq_service_now(service, &now_ms) != JUNQ_OK) {
+        now_ms = 0u;
+    }
+    (void)junq_service_on_cell(service, src, data, len, now_ms);
+}
+
+junq_service *junq_service_new(const junq_service_config *config)
+{
+    junq_service *service;
+
+    if (config == NULL || config->identity == NULL ||
+        !junq_identity_is_complete(config->identity) ||
+        config->transport == NULL ||
+        (junq_roles_validate_client(config->roles) != JUNQ_OK &&
+         junq_roles_validate_service(config->roles) != JUNQ_OK) ||
+        (config->require_pow != 0 && config->beacon == NULL)) {
+        return NULL;
+    }
+    service = (junq_service *)calloc(1u, sizeof(*service));
+    if (service == NULL) {
+        return NULL;
+    }
+    service->identity = *config->identity;
+    service->transport = config->transport;
+    service->roles = config->roles;
+    service->beacon = config->beacon;
+    service->pow_params_id = config->pow_params_id;
+    service->require_pow = (config->require_pow != 0) ? 1 : 0;
+    service->clock = config->clock;
+    service->on_envelope = config->on_envelope;
+    service->ctx = config->ctx;
+    junq_replay_init(&service->cell_replay, JUNQ_REPLAY_DEFAULT_TTL_MS);
+
+    if (junq_transport_set_recv(service->transport, junq_service_recv,
+                                service) != JUNQ_OK) {
+        junq_secure_zero(&service->identity, sizeof(service->identity));
+        free(service);
+        return NULL;
+    }
+    return service;
+}
+
+void junq_service_free(junq_service *service)
+{
+    if (service == NULL) {
+        return;
+    }
+    if (service->transport != NULL) {
+        (void)junq_transport_set_recv(service->transport, NULL, NULL);
+    }
+    junq_secure_zero(&service->identity, sizeof(service->identity));
+    free(service);
+}
+
+const junq_service_stats *junq_service_stats_get(const junq_service *service)
+{
+    return (service != NULL) ? &service->stats : NULL;
+}

@@ -28,6 +28,10 @@ add_library(junq_core STATIC
     src/onion/cell.c
     src/onion/replay.c
     src/onion/onion.c
+    src/beacon/beacon.c
+    src/beacon/pow.c
+    src/service/service.c
+    src/client/client.c
     src/net/node_id.c
     src/net/roles.c
     src/transport/transport.c
@@ -96,6 +100,9 @@ if(JUNQ_BUILD_TESTS)
         tests/test_cell.c
         tests/test_replay.c
         tests/test_onion.c
+        tests/test_pow.c
+        tests/test_beacon.c
+        tests/test_e2e_onion.c
     )
 
     foreach(test_source IN LISTS JUNQ_TEST_SOURCES)
