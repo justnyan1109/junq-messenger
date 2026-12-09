@@ -26,7 +26,30 @@ token, persistent identity, fuzz, cover/batching.
 
 Это по-прежнему каркас, не production mixnet.
 
-## 2. Честные ограничения v0
+## 2. Приоритеты защиты (решение v0)
+
+1. **Трафик от внешнего глобального наблюдателя.** jnet link/session —
+   hybrid PQ (X25519+ML-KEM-768, Ed25519+ML-DSA-65), ячейки фиксированного
+   размера. Это защищает содержимое линков, но не скрывает timing/volume:
+   cover и batching ещё не сделаны.
+2. **Сообщения от атакующего внутри сети.** E2E envelope — hybrid PQ:
+   relay/storage видят только ciphertext; даже будущий квантовый атакующий
+   с записанным E2E ciphertext не должен прочитать сообщение.
+3. **Sender/recipient metadata.** Первый relay видит отправителя,
+   финальный — destination service. Пока принимаем это ограничение.
+
+Следствия:
+
+- jnet hybrid — обязателен, не downgrade.
+- E2E envelope hybrid PQ — обязателен.
+- Onion-слои в `pq` профиле hybrid; EC-слои допустимы только как явный
+  компактный профиль, потому что transport уже hybrid, но PQ-защита
+  метаданных onion при этом теряется.
+- PQ-подписи между клиентами — обязательны. Лучше проверять их на
+  handshake, а сообщения защищать симметричным MAC (session/circuit),
+  чтобы не платить 3373 B подписи на каждое сообщение.
+
+## 2.1. Честные ограничения v0
 
 - Первый relay видит отправителя и время отправки.
 - Финальный relay знает, что он финальный, и видит destination service.
@@ -380,14 +403,14 @@ src/client/         client send
 
 | Слой | Что сейчас в коде |
 |---|---|
-| jnet link/session | адаптер умеет classic и hybrid; в `test_jnet_transport` используются **classic** Ed25519+X25519 identities. jnet умеет hybrid, но в тесте он не включён. |
+| jnet link/session | **hybrid по умолчанию**: адаптер без внешней identity генерирует Ed25519+ML-DSA-65, jnet использует X25519+ML-KEM-768 на линках и E2E-сессиях. Classic — только явный opt-out через переданную classic identity. `test_jnet_transport` теперь hybrid. |
 | `junq` onion layer | hybrid X25519+ML-KEM-768 на каждый hop и каждое сообщение; в ячейке два KEM ct: текущий и следующий. |
 | `junq` E2E envelope | hybrid KEM + hybrid подпись Ed25519+ML-DSA-65 на каждое сообщение. |
 
-То есть «транспорт уже EC+PQ» в текущем тесте неверно: транспорт classic,
-а PQ находится в E2E/onion. Если включить PQ в jnet, это защитит линки, но
-**не заменит** E2E PQ: relay всё равно снимает transport-шифрование,
-видит E2E ciphertext и может его сохранить.
+jnet-транспорт теперь hybrid. Но это защищает **линки**, а не архивный E2E
+ciphertext: relay снимает transport-шифрование, видит E2E ciphertext и может
+его сохранить. Поэтому «jnet hybrid + E2E EC» — это осознанный downgrade
+конфиденциальности, а не бесплатная оптимизация.
 
 ### Что даёт EC-only
 
@@ -419,13 +442,66 @@ Overkill — не PQ сам по себе, а **полный KEM+подпись 
 
 ### Практический компромисс
 
-- `pq` (default): hybrid E2E, 16 KiB cell, 6142 B.
-- `ec` (dev/perf, явный профиль): X25519+Ed25519, 4 KiB cell, ~12 KiB
-  трафика. Не включать по умолчанию и честно писать «не PQ».
-- `ec-onion` (компромисс): onion-слои X25519, E2E envelope остаётся
-  hybrid PQ; 8 KiB cell, ~24 KiB трафика. PQ содержимого/подписи
-  сохраняется, PQ hop-ключей — нет.
-- стратегически: PQ session/circuit, затем симметричные сообщения.
+- `pq` (default): jnet hybrid + hybrid E2E/onion, 16 KiB cell, 6142 B.
+- `ec-onion` (рекомендуемый компактный): jnet hybrid, onion-слои X25519,
+  E2E envelope hybrid PQ + PQ подпись; 8 KiB cell, ~24 KiB трафика.
+  PQ содержимого/подписи сохраняется, PQ hop-ключей — нет.
+- `compact-ec` (предложение «всё кроме jnet и подписей в EC»): jnet
+  hybrid, onion X25519, E2E KEM X25519, подпись hybrid PQ; 4–8 KiB cell,
+  ~12–24 KiB трафика. PQ остаётся только в аутентичности и на линках;
+  **конфиденциальность E2E не PQ**. Явный профиль, не default.
+- `ec` (dev/perf): X25519+Ed25519, 4 KiB cell, ~12 KiB. Не PQ.
+- стратегически: PQ session/circuit, затем симметричные сообщения. Это
+  убирает per-message KEM/подпись и даёт PQ + малый трафик одновременно.
+
+Вывод: jnet hybrid — правильно и уже включено. Onion-слои можно перевести
+на EC без большой потери, потому что линки уже hybrid. E2E KEM лучше
+оставить hybrid PQ; иначе теряется защита от harvest-now-decrypt-later.
+PQ-подписи между клиентами — да, обязательны; лучше проверять их на
+handshake, а сообщения защищать симметричным MAC.
+
+## 9.2. Решение по профилю
+
+Приоритеты:
+
+1. трафик против глобального наблюдателя;
+2. содержимое сообщения против атакующего внутри сети;
+3. отправитель/получатель metadata — позже, когда решим вопрос с ценой
+   трафика.
+
+Решение:
+
+- jnet link/session — **hybrid PQ по умолчанию** (X25519+ML-KEM-768,
+  Ed25519+ML-DSA-65).
+- E2E envelope — **hybrid PQ** (KEM + подпись). Не переводим сообщение
+  в EC-only.
+- onion-слои пока hybrid. EC-onion — возможная будущая оптимизация
+  трафика, но не default и не замена E2E PQ.
+- Глобального наблюдателя нельзя победить одной криптографией: нужны
+  cover/batching/фиксированные интервалы. Сейчас этого нет.
+- Sender/recipient metadata (хеши в envelope, первый/финальный relay) —
+  известное ограничение; решаем после cover/circuit.
+
+### Матрица профилей (план)
+
+Дефолт — `pq`. Остальные профили — явный выбор клиента; сервис принимает
+только разрешённые профили.
+
+| profile | jnet | onion KEM | E2E KEM | подпись | cell | макс. сообщение | трафик 3 hop |
+|---|---|---|---|---|---|---|---|
+| `pq` (default) | hybrid | hybrid | hybrid | hybrid PQ | 16 KiB | 6142 B | ~48 KiB |
+| `compact` | hybrid | EC | hybrid | hybrid PQ | 8 KiB | ~3127 B | ~24 KiB |
+| `ec` | hybrid | EC | EC | Ed25519 | 4 KiB | ~3428 B | ~12 KiB |
+| `ec-16k` | hybrid | EC | EC | Ed25519 | 16 KiB | ~11364 B | ~48 KiB |
+
+`compact` — компромисс: PQ сохраняется для содержимого и подписи, но
+hop-ключи onion EC. `ec` — максимальная экономия, но E2E-конфиденциальность
+и аутентичность не PQ. `pq` остаётся дефолтом, пока клиент явно не выбрал
+дешевле.
+
+Чтобы это включить, нужен versioned cell/envelope: profile byte, variable
+header/cell size, variable envelope size, whitelist профилей на сервисе.
+Это следующий рефактор, а не текущее состояние.
 
 ## 10. Cover, circuit and persistent links
 

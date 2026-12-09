@@ -402,7 +402,7 @@ junq_transport *junq_transport_jnet_new(const junq_jnet_options *options)
     if (options->identity != NULL) {
         adapter->identity = *options->identity;
     } else {
-        jnet_identity_config identity_config = jnet_identity_config_classic();
+        jnet_identity_config identity_config = jnet_identity_config_default();
 
         if (jnet_identity_generate(&adapter->identity, &identity_config) !=
             JNET_OK) {

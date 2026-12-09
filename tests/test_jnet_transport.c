@@ -180,7 +180,7 @@ static int send_with_retry(junq_transport *from, junq_transport *a,
 
 int main(void)
 {
-    jnet_identity_config identity_config = jnet_identity_config_classic();
+    jnet_identity_config identity_config = jnet_identity_config_default();
     jnet_identity id_a;
     jnet_identity id_b;
     jnet_identity id_c;

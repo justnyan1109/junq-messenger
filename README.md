@@ -46,6 +46,7 @@ jnet даёт:
 - транспорт: loopback и jnet-адаптер, bounded queues, защита от реентера,
   ошибки `NO_ROUTE`/`AGAIN`/`LIMIT`/`BUSY`;
 - jnet подключён как submodule `third_party/jnet` (коммит `3d9b01b`);
+  линки и E2E-сессии jnet — hybrid X25519+ML-KEM-768 / ML-DSA-65;
 - постквантовая identity: Ed25519+ML-DSA-65 и X25519+ML-KEM-768;
 - envelope 10767 B: hybrid KEM, ChaCha20-Poly1305, hybrid подпись, padding;
 - ячейка 16384 B, replay-окно, 3-hop onion с hybrid KEM на каждом слое;
@@ -133,6 +134,9 @@ ctest --test-dir build --output-on-failure
 
 ## Ограничения
 
+- Приоритет v0: hybrid PQ на jnet-линках и hybrid PQ для содержимого
+  сообщений. Sender/recipient metadata и timing/volume пока не защищены
+  полностью.
 - Это не Tor и не Nym: анонимность уровня Tor не обещается.
 - В onion v0 первый relay видит отправителя, финальный знает, что он
   финальный, а `cipher_len` выдаёт глубину.
