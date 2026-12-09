@@ -65,7 +65,7 @@ jnet даёт:
   добивка cover до `batch_min`;
 - stateful circuit: setup через 3 relay, один Argon2id, затем data/cover
   по `circuit_id` без per-cell KEM/PoW; cover на circuit неотличим от DATA
-  на relay; есть `CIRCUIT_READY` ACK и close;
+  на relay; есть `CIRCUIT_READY` ACK, close и signed hop admission;
 - cover/data наблюдения смешиваются в entropy pool seed-генератора через
   секретное сэмплирование (по умолчанию ~1/8), control — полностью;
 - 17 тестов, `ctest` зелёный; A—B—C на jnet loopback TCP.
@@ -159,9 +159,11 @@ ctest --test-dir build --output-on-failure
   этого недостатка не имеет.
 - Circuit setup ACK есть, но автоматического retry нет; при отсутствии
   ready нужно открыть circuit заново.
-- Нет подписанного admission token: прямой setup в поздний relay может
-  обойти оплату входного relay.
+- Signed hop admission использует статический predecessor trust: каждый
+  relay надо явно сконфигурировать с node id/sign pk предыдущего hop;
+  descriptor gossip пока нет.
 - Circuit живёт 60 s; close есть, rekey — только через новый circuit.
+- ACK идёт напрямую финальный relay → клиент, не через onion.
 - При `cover_enabled` batching держит `batch_max <= batch_min`, чтобы за
   tick уходило ровно `batch_min` ячеек без всплесков от real-трафика.
 - Публичный cover-шум смешивается в entropy pool beacon'а, но security

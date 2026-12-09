@@ -48,6 +48,19 @@ typedef void (*junq_service_circuit_ready_fn)(
     void *ctx, const junq_node_id *src,
     const uint8_t circuit_id[16], uint8_t status);
 
+/*
+ * Static v0 admission chain. If enabled, this service only accepts a circuit
+ * setup forwarded by this exact predecessor, and verifies its signed hop
+ * admission with the pinned hybrid signing key. Entry relays leave it
+ * disabled and require the Argon2id route ticket.
+ */
+typedef struct junq_service_trusted_entry {
+    int enabled;
+    junq_node_id node_id;
+    uint8_t sign_pk[JUNQ_HYBRID_SIGN_PUBLIC_SIZE];
+    size_t sign_pk_len;
+} junq_service_trusted_entry;
+
 typedef struct junq_service_config {
     const junq_identity *identity; /* borrowed, copied */
     junq_transport *transport;     /* borrowed, recv callback is owned */
@@ -61,6 +74,7 @@ typedef struct junq_service_config {
      */
     uint32_t allowed_cell_sizes;
     uint32_t allowed_onion_kems;
+    junq_service_trusted_entry trusted_entry;
     junq_clock clock;              /* zero-initialized => system clock */
     junq_service_envelope_fn on_envelope;
     junq_service_circuit_ready_fn on_circuit_ready;

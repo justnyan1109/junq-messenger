@@ -429,6 +429,70 @@ junq_status junq_circuit_ready_decode(
     return JUNQ_OK;
 }
 
+junq_status junq_circuit_admission_digest(
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE],
+    const junq_node_id *entry_node, uint64_t expires_ms,
+    uint8_t out[JUNQ_HASH_SIZE])
+{
+    static const uint8_t domain[] = "junq-circuit-hop-admission-v1";
+    uint8_t input[sizeof(domain) - 1u + JUNQ_CIRCUIT_ID_SIZE +
+                 JUNQ_NODE_ID_SIZE + 8u];
+    size_t pos = 0u;
+
+    if (circuit_id == NULL || entry_node == NULL || out == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    memcpy(input + pos, domain, sizeof(domain) - 1u);
+    pos += sizeof(domain) - 1u;
+    memcpy(input + pos, circuit_id, JUNQ_CIRCUIT_ID_SIZE);
+    pos += JUNQ_CIRCUIT_ID_SIZE;
+    memcpy(input + pos, entry_node->bytes, JUNQ_NODE_ID_SIZE);
+    pos += JUNQ_NODE_ID_SIZE;
+    junq_circuit_wr64(input + pos, expires_ms);
+    return junq_sha256(input, sizeof(input), out);
+}
+
+junq_status junq_circuit_admission_encode(
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE],
+    const junq_node_id *entry_node, uint64_t expires_ms,
+    const uint8_t signature[JUNQ_HYBRID_SIGNATURE_SIZE],
+    uint8_t out[JUNQ_CIRCUIT_ADMISSION_SIZE])
+{
+    if (circuit_id == NULL || entry_node == NULL || signature == NULL ||
+        out == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    out[0] = 'J';
+    out[1] = 'C';
+    out[2] = 'A';
+    out[3] = '2';
+    out[4] = JUNQ_CIRCUIT_VERSION;
+    memcpy(out + 5u, circuit_id, JUNQ_CIRCUIT_ID_SIZE);
+    memcpy(out + 21u, entry_node->bytes, JUNQ_NODE_ID_SIZE);
+    junq_circuit_wr64(out + 53u, expires_ms);
+    memcpy(out + 61u, signature, JUNQ_HYBRID_SIGNATURE_SIZE);
+    return JUNQ_OK;
+}
+
+junq_status junq_circuit_admission_decode(
+    const uint8_t *data, size_t len,
+    uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], junq_node_id *entry_node,
+    uint64_t *expires_ms, uint8_t signature[JUNQ_HYBRID_SIGNATURE_SIZE])
+{
+    if (data == NULL || circuit_id == NULL || entry_node == NULL ||
+        expires_ms == NULL || signature == NULL ||
+        len != JUNQ_CIRCUIT_ADMISSION_SIZE ||
+        data[0] != 'J' || data[1] != 'C' || data[2] != 'A' ||
+        data[3] != '2' || data[4] != JUNQ_CIRCUIT_VERSION) {
+        return JUNQ_ERR_INVALID;
+    }
+    memcpy(circuit_id, data + 5u, JUNQ_CIRCUIT_ID_SIZE);
+    memcpy(entry_node->bytes, data + 21u, JUNQ_NODE_ID_SIZE);
+    *expires_ms = junq_circuit_rd64(data + 53u);
+    memcpy(signature, data + 61u, JUNQ_HYBRID_SIGNATURE_SIZE);
+    return JUNQ_OK;
+}
+
 junq_status junq_circuit_data_nonce(
     const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t seq,
     uint8_t nonce[JUNQ_NONCE_SIZE])

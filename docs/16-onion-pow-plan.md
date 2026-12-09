@@ -549,6 +549,9 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
   cover финальный service дропает так же, как stateless cover.
 - setup ACK: финальный relay отправляет `CIRCUIT_READY` напрямую клиенту;
   service callback `on_circuit_ready` ставит `circuit.ready=1`.
+- signed hop admission: каждый relay после проверки setup подписывает
+  admission следующему hop; следующий relay проверяет его pinned
+  predecessor key. Прямой setup в поздний relay отклоняется.
 - `junq_circuit_close` шлёт close-ячейку, relay снимают state hop by hop.
 - cover/data/control наблюдения смешиваются в entropy pool beacon'а;
   cover/data — через секретное сэмплирование (`entropy_sample_bits`,
@@ -559,17 +562,18 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 
 - setup ACK есть, но автоматического retry нет: при отсутствии ready нужно
   вызвать `junq_circuit_open` заново;
-- прямой setup в поздний relay с валидным/отсутствующим тикетом может
-  обойти оплату входного relay — нужен подписанный admission token;
+- signed admission использует **статический predecessor trust**: каждый
+  relay должен быть сконфигурирован с node id и sign pk предыдущего hop.
+  Descriptor gossip/автоматическое discovery ещё нет;
+- ACK идёт напрямую финальный relay → клиент, не через onion;
 - circuit живёт 60 s; close есть, rekey — через новый circuit;
 - circuit cover неотличим от DATA на relay, но глобальный наблюдатель всё
   ещё видит объём/тайминг.
 
 Дальше:
 
-1. Подписанный admission token (нужна привязка service identity к
-   transport node id).
-2. Rekey/ротация circuit и более строгий cleanup.
+1. Service descriptors + gossip, чтобы predecessor trust не был статическим.
+2. Onion-native ACK и rekey/ротация circuit.
 3. Более сильная неотличимость объёма/тайминга и sender/recipient
    metadata.
 

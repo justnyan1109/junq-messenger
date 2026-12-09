@@ -20,6 +20,9 @@
 #define JUNQ_CIRCUIT_DATA_LAYER_COMMON 35u
 #define JUNQ_CIRCUIT_TICKET_SIZE JUNQ_ROUTE_TICKET_SIZE
 #define JUNQ_CIRCUIT_READY_SIZE 22u
+#define JUNQ_CIRCUIT_ADMISSION_SIZE \
+    (4u + 1u + JUNQ_CIRCUIT_ID_SIZE + JUNQ_NODE_ID_SIZE + 8u + \
+     JUNQ_HYBRID_SIGNATURE_SIZE)
 #define JUNQ_CIRCUIT_DATA_FLAG_CLOSE 1u
 
 #define JUNQ_CIRCUIT_SETUP_MAGIC0 'J'
@@ -106,5 +109,19 @@ junq_status junq_circuit_ready_encode(
 junq_status junq_circuit_ready_decode(
     const uint8_t *data, size_t len,
     uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint8_t *status);
+
+junq_status junq_circuit_admission_digest(
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE],
+    const junq_node_id *entry_node, uint64_t expires_ms,
+    uint8_t out[JUNQ_HASH_SIZE]);
+junq_status junq_circuit_admission_encode(
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE],
+    const junq_node_id *entry_node, uint64_t expires_ms,
+    const uint8_t signature[JUNQ_HYBRID_SIGNATURE_SIZE],
+    uint8_t out[JUNQ_CIRCUIT_ADMISSION_SIZE]);
+junq_status junq_circuit_admission_decode(
+    const uint8_t *data, size_t len,
+    uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], junq_node_id *entry_node,
+    uint64_t *expires_ms, uint8_t signature[JUNQ_HYBRID_SIGNATURE_SIZE]);
 
 #endif /* JUNQ_CIRCUIT_WIRE_H */

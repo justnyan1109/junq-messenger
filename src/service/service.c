@@ -9,6 +9,7 @@
 #include "junq/pow.h"
 
 #define JUNQ_SERVICE_MAX_CIRCUITS 64u
+#define JUNQ_SERVICE_MAX_ADMISSIONS 64u
 #define JUNQ_SERVICE_CIRCUIT_TTL_MS 60000u
 
 typedef struct junq_service_circuit {
@@ -20,6 +21,12 @@ typedef struct junq_service_circuit {
     int final;
     int used;
 } junq_service_circuit;
+
+typedef struct junq_service_pending_admission {
+    uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE];
+    uint64_t expires_ms;
+    int used;
+} junq_service_pending_admission;
 
 typedef struct junq_service_admission {
     uint8_t route_id[JUNQ_ROUTE_ID_SIZE];
@@ -36,6 +43,7 @@ struct junq_service {
     int require_pow;
     uint32_t allowed_cell_sizes;
     uint32_t allowed_onion_kems;
+    junq_service_trusted_entry trusted_entry;
     junq_clock clock;
     junq_service_envelope_fn on_envelope;
     junq_service_circuit_ready_fn on_circuit_ready;
@@ -45,6 +53,8 @@ struct junq_service {
     size_t admission_next;
     junq_service_circuit circuits[JUNQ_SERVICE_MAX_CIRCUITS];
     size_t circuit_next;
+    junq_service_pending_admission pending_admissions[JUNQ_SERVICE_MAX_ADMISSIONS];
+    size_t pending_admission_next;
     junq_service_stats stats;
 };
 
@@ -346,6 +356,119 @@ static void junq_service_circuit_store(
     entry->used = 1;
 }
 
+static int junq_service_admission_take(
+    junq_service *service, const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE],
+    uint64_t now_ms)
+{
+    size_t i;
+
+    for (i = 0u; i < JUNQ_SERVICE_MAX_ADMISSIONS; i++) {
+        junq_service_pending_admission *entry =
+            &service->pending_admissions[i];
+
+        if (!entry->used ||
+            memcmp(entry->circuit_id, circuit_id,
+                   JUNQ_CIRCUIT_ID_SIZE) != 0) {
+            continue;
+        }
+        if (now_ms > entry->expires_ms) {
+            memset(entry, 0, sizeof(*entry));
+            return 0;
+        }
+        memset(entry, 0, sizeof(*entry));
+        return 1;
+    }
+    return 0;
+}
+
+static void junq_service_admission_store(
+    junq_service *service, const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE],
+    uint64_t expires_ms)
+{
+    junq_service_pending_admission *entry =
+        &service->pending_admissions[service->pending_admission_next];
+
+    memset(entry, 0, sizeof(*entry));
+    memcpy(entry->circuit_id, circuit_id, JUNQ_CIRCUIT_ID_SIZE);
+    entry->expires_ms = expires_ms;
+    entry->used = 1;
+    service->pending_admission_next =
+        (service->pending_admission_next + 1u) % JUNQ_SERVICE_MAX_ADMISSIONS;
+}
+
+static junq_status junq_service_issue_admission(
+    junq_service *service, const junq_node_id *next_hop,
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t now_ms)
+{
+    const junq_node_id *local_id;
+    uint8_t digest[JUNQ_HASH_SIZE];
+    uint8_t signature[JUNQ_HYBRID_SIGNATURE_SIZE];
+    uint8_t message[JUNQ_CIRCUIT_ADMISSION_SIZE];
+    uint64_t expires = now_ms + JUNQ_SERVICE_CIRCUIT_TTL_MS;
+    junq_status status;
+
+    local_id = junq_transport_local_id(service->transport);
+    if (local_id == NULL) {
+        return JUNQ_ERR_STATE;
+    }
+    status = junq_circuit_admission_digest(circuit_id, local_id, expires,
+                                           digest);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    status = junq_identity_sign(&service->identity, digest, sizeof(digest),
+                                signature);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    status = junq_circuit_admission_encode(circuit_id, local_id, expires,
+                                           signature, message);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    return junq_transport_send(service->transport, next_hop,
+                               JUNQ_CHANNEL_CONTROL, message,
+                               sizeof(message));
+}
+
+static junq_status junq_service_verify_admission(
+    junq_service *service, const junq_node_id *src, const uint8_t *data,
+    size_t len, uint64_t now_ms)
+{
+    uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE];
+    junq_node_id entry_node;
+    uint64_t expires = 0u;
+    uint8_t signature[JUNQ_HYBRID_SIGNATURE_SIZE];
+    uint8_t digest[JUNQ_HASH_SIZE];
+    junq_status status;
+
+    if (!service->trusted_entry.enabled) {
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+    status = junq_circuit_admission_decode(data, len, circuit_id, &entry_node,
+                                           &expires, signature);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    if (!junq_node_id_equal(src, &service->trusted_entry.node_id) ||
+        !junq_node_id_equal(&entry_node, &service->trusted_entry.node_id) ||
+        now_ms > expires) {
+        return JUNQ_ERR_CRYPTO;
+    }
+    status = junq_circuit_admission_digest(circuit_id, &entry_node, expires,
+                                           digest);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    status = junq_identity_verify(service->trusted_entry.sign_pk, digest,
+                                  sizeof(digest), signature);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    junq_service_admission_store(service, circuit_id, expires);
+    return JUNQ_OK;
+}
+
 static junq_status junq_service_circuit_setup(
     junq_service *service, const junq_node_id *src, const uint8_t *data,
     size_t len, uint64_t now_ms)
@@ -439,9 +562,23 @@ static junq_status junq_service_circuit_setup(
         service->stats.circuit_drops++;
         return JUNQ_ERR_INVALID;
     }
-    if ((flags & 1u) != 0u) {
+    if (service->trusted_entry.enabled) {
+        if (!junq_node_id_equal(src, &service->trusted_entry.node_id) ||
+            !junq_service_admission_take(service, header.circuit_id, now_ms)) {
+            junq_secure_zero(data_key, sizeof(data_key));
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            service->stats.circuit_drops++;
+            return JUNQ_ERR_CRYPTO;
+        }
+    } else {
         junq_route_ticket ticket;
 
+        if ((flags & 1u) == 0u) {
+            junq_secure_zero(data_key, sizeof(data_key));
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            service->stats.circuit_drops++;
+            return JUNQ_ERR_POW;
+        }
         status = junq_route_ticket_decode(plaintext + ticket_off, &ticket);
         if (status != JUNQ_OK ||
             memcmp(ticket.route_id, header.circuit_id,
@@ -494,9 +631,13 @@ static junq_status junq_service_circuit_setup(
         service->stats.circuit_drops++;
         return JUNQ_ERR_TTL;
     }
-    status = junq_transport_send(service->transport, &next_hop,
-                                 JUNQ_CHANNEL_CIRCUIT,
-                                 plaintext + inner_off, inner_len);
+    status = junq_service_issue_admission(service, &next_hop,
+                                          header.circuit_id, now_ms);
+    if (status == JUNQ_OK) {
+        status = junq_transport_send(service->transport, &next_hop,
+                                     JUNQ_CHANNEL_CIRCUIT,
+                                     plaintext + inner_off, inner_len);
+    }
     junq_secure_zero(plaintext, sizeof(plaintext));
     if (status != JUNQ_OK) {
         service->stats.circuit_drops++;
@@ -683,6 +824,12 @@ static void junq_service_recv(void *ctx, const junq_node_id *src,
         now_ms = 0u;
     }
     if (channel == JUNQ_CHANNEL_CONTROL) {
+        if (len == JUNQ_CIRCUIT_ADMISSION_SIZE && data[0] == 'J' &&
+            data[1] == 'C' && data[2] == 'A' && data[3] == '2') {
+            (void)junq_service_verify_admission(service, src, data, len,
+                                                now_ms);
+            return;
+        }
         if (len == JUNQ_CIRCUIT_READY_SIZE && data[0] == 'J' &&
             data[1] == 'C' && data[2] == 'A' && data[3] == '1') {
             uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE];
@@ -740,6 +887,15 @@ junq_service *junq_service_new(const junq_service_config *config)
     service->require_pow = (config->require_pow != 0) ? 1 : 0;
     service->allowed_cell_sizes = config->allowed_cell_sizes;
     service->allowed_onion_kems = config->allowed_onion_kems;
+    service->trusted_entry = config->trusted_entry;
+    if (service->trusted_entry.enabled &&
+        (junq_node_id_is_zero(&service->trusted_entry.node_id) ||
+         service->trusted_entry.sign_pk_len !=
+             JUNQ_HYBRID_SIGN_PUBLIC_SIZE)) {
+        junq_secure_zero(&service->identity, sizeof(service->identity));
+        free(service);
+        return NULL;
+    }
     service->clock = config->clock;
     service->on_envelope = config->on_envelope;
     service->on_circuit_ready = config->on_circuit_ready;

@@ -262,6 +262,21 @@ int main(void)
         if (i == IDX_R3) {
             service_config.on_envelope = on_recipient;
             service_config.ctx = &recipient_ctx;
+            service_config.trusted_entry.enabled = 1;
+            service_config.trusted_entry.node_id = ids[IDX_R2];
+            memcpy(service_config.trusted_entry.sign_pk,
+                   identities[IDX_R2].sign_pk,
+                   JUNQ_HYBRID_SIGN_PUBLIC_SIZE);
+            service_config.trusted_entry.sign_pk_len =
+                JUNQ_HYBRID_SIGN_PUBLIC_SIZE;
+        } else if (i == IDX_R2) {
+            service_config.trusted_entry.enabled = 1;
+            service_config.trusted_entry.node_id = ids[IDX_R1];
+            memcpy(service_config.trusted_entry.sign_pk,
+                   identities[IDX_R1].sign_pk,
+                   JUNQ_HYBRID_SIGN_PUBLIC_SIZE);
+            service_config.trusted_entry.sign_pk_len =
+                JUNQ_HYBRID_SIGN_PUBLIC_SIZE;
         } else if (i == IDX_A) {
             service_config.on_circuit_ready = on_circuit_ready;
             service_config.ctx = &circuit_ready;
@@ -612,6 +627,38 @@ int main(void)
             JUNQ_TEST_CHECK(r1 != NULL && r1->circuit_closes >= 1u);
             JUNQ_TEST_CHECK(r2 != NULL && r2->circuit_closes >= 1u);
             JUNQ_TEST_CHECK(r3 != NULL && r3->circuit_closes >= 1u);
+        }
+
+        /* Direct setup into R2 must fail: R2 trusts only R1 admission. */
+        {
+            junq_onion_route bypass_route;
+            junq_circuit bypass;
+            const junq_service_stats *r2 =
+                junq_service_stats_get(services[IDX_R2]);
+            uint64_t drops_before = (r2 != NULL) ? r2->circuit_drops : 0u;
+
+            memset(&bypass_route, 0, sizeof(bypass_route));
+            bypass_route.hop_count = 3u;
+            bypass_route.hops[0].node_id = ids[IDX_R2];
+            memcpy(bypass_route.hops[0].kem_pk, identities[IDX_R2].kem_pk,
+                   JUNQ_HYBRID_KEM_PUBLIC_SIZE);
+            bypass_route.hops[0].kem_pk_len = JUNQ_HYBRID_KEM_PUBLIC_SIZE;
+            bypass_route.hops[1].node_id = ids[IDX_R3];
+            memcpy(bypass_route.hops[1].kem_pk, identities[IDX_R3].kem_pk,
+                   JUNQ_HYBRID_KEM_PUBLIC_SIZE);
+            bypass_route.hops[1].kem_pk_len = JUNQ_HYBRID_KEM_PUBLIC_SIZE;
+            bypass_route.hops[2].node_id = ids[IDX_R1];
+            memcpy(bypass_route.hops[2].kem_pk, identities[IDX_R1].kem_pk,
+                   JUNQ_HYBRID_KEM_PUBLIC_SIZE);
+            bypass_route.hops[2].kem_pk_len = JUNQ_HYBRID_KEM_PUBLIC_SIZE;
+            memset(&bypass, 0, sizeof(bypass));
+            JUNQ_TEST_CHECK_EQ(junq_circuit_open(client, &bypass_route,
+                                                 3200u, &bypass),
+                               JUNQ_OK);
+            pump_rounds(&seed, 3200u, 50u);
+            JUNQ_TEST_CHECK_EQ(junq_circuit_is_ready(&bypass), 0);
+            JUNQ_TEST_CHECK(r2 != NULL &&
+                            r2->circuit_drops > drops_before);
         }
     }
 
