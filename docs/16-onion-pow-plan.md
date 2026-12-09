@@ -538,6 +538,9 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
   одной ячейки за tick.
 - финальный service дропает cover по типу envelope, метрика
   `cover_drops`.
+- batching: `batch_interval_ms`, `batch_min`, `batch_max`; real cells
+  копятся в bounded queue, tick отправляет до `batch_max` и добивает cover
+  до `batch_min`.
 - cover/data/control наблюдения смешиваются в entropy pool beacon'а;
   reveal следующей эпохи зависит от pool и секретного random.
 
@@ -550,10 +553,11 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 
 Дальше:
 
-1. Батчинг: реальные + cover до `batch_min`, один tick.
-2. Circuit handshake: состояние на relay, admission token, один Argon2id
-   на circuit, data-ячейки без per-cell KEM/PoW.
-3. Только после этого можно говорить о более сильной неотличимости.
+1. Circuit handshake: состояние на relay, admission token, один Argon2id
+   на circuit, data/cover-ячейки без per-cell KEM/PoW.
+2. После этого cover перестаёт отличаться от DATA по наличию тикета.
+3. Затем — более сильная неотличимость объёма/тайминга и sender/recipient
+   metadata.
 
 ## 11. Acceptance
 

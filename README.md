@@ -61,6 +61,8 @@ jnet даёт:
   дефолт — hybrid PQ, `compact`/`ec` — явный выбор клиента;
 - cover: валидные onion-ячейки того же размера + scheduler interval/jitter;
   финальный узел дропает, метрика `cover_drops`;
+- batching: real cells в bounded queue, отправка пачкой по interval и
+  добивка cover до `batch_min`;
 - cover/data наблюдения смешиваются в entropy pool seed-генератора;
 - 17 тестов, `ctest` зелёный; A—B—C на jnet loopback TCP.
 
@@ -149,7 +151,7 @@ ctest --test-dir build --output-on-failure
 - Нет circuit handshake и per-route circuit; jnet-линки постоянные, но
   onion-ячейки идут датаграммами.
 - Cover первого уровня есть, но не полная неотличимость: cover не платит
-  Argon2id, реальные сообщения добавляют ячейки, батчинга нет.
+  Argon2id; batching включается явно и не устраняет различие по тикету.
 - Публичный cover-шум смешивается в entropy pool beacon'а, но security
   root остаётся секретный random честного участника.
 - Размеры и время отправки видны наблюдателю.

@@ -14,6 +14,15 @@
 extern "C" {
 #endif
 
+#define JUNQ_CLIENT_QUEUE 16u
+
+typedef struct junq_client_stats {
+    uint64_t queued;
+    uint64_t sent;
+    uint64_t dropped;
+    uint64_t cover_sent;
+} junq_client_stats;
+
 typedef struct junq_client_config {
     const junq_identity *identity; /* borrowed, copied */
     junq_transport *transport;     /* borrowed */
@@ -21,6 +30,15 @@ typedef struct junq_client_config {
     junq_policy policy;            /* zero-initialized => PQ default */
     uint8_t pow_params_id;
     uint64_t ttl_ms;               /* 0 => 60000 */
+
+    /* Batching: 0 interval sends immediately. */
+    uint64_t batch_interval_ms;
+    uint32_t batch_min;            /* total cells per tick, including cover */
+    uint32_t batch_max;            /* real cells per tick */
+
+    /* Optional cover fill for batching. */
+    int cover_enabled;
+    junq_onion_route cover_route;
 } junq_client_config;
 
 typedef struct junq_client junq_client;
@@ -48,6 +66,15 @@ junq_status junq_client_send_cover(junq_client *client,
                                    const junq_onion_route *route,
                                    uint64_t now_ms,
                                    uint8_t out_route_id[JUNQ_ROUTE_ID_SIZE]);
+
+/*
+ * Flushes a batch when batch_interval_ms is non-zero. Sends up to batch_max
+ * queued real cells, then fills with cover up to batch_min. Call regularly
+ * from the same loop as transport polling.
+ */
+junq_status junq_client_tick(junq_client *client, uint64_t now_ms);
+
+const junq_client_stats *junq_client_stats_get(const junq_client *client);
 
 #ifdef __cplusplus
 }

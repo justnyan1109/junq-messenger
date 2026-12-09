@@ -143,6 +143,7 @@ int main(void)
     junq_client *client = NULL;
     junq_client *compact_client = NULL;
     junq_cover *cover = NULL;
+    junq_client *batch_client = NULL;
     junq_identity identities[NODE_COUNT];
     junq_identity recipient;
     junq_manual_clock manual;
@@ -167,6 +168,7 @@ int main(void)
     int fallback = 0;
     static const char message[] = "post-quantum onion through three relays";
     static const char compact_message[] = "compact: ec onion, pq envelope";
+    static const char batch_message[] = "batched message";
 
     memset(identities, 0, sizeof(identities));
     memset(&recipient, 0, sizeof(recipient));
@@ -456,7 +458,74 @@ int main(void)
         }
     }
 
+    /* Batching: one real cell + one cover, then two real cells. */
+    {
+        junq_client_config batch_config;
+
+        memset(&batch_config, 0, sizeof(batch_config));
+        batch_config.identity = &identities[IDX_A];
+        batch_config.transport = transports[IDX_A];
+        batch_config.beacon = beacons[IDX_A];
+        junq_policy_default(&batch_config.policy);
+        batch_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
+        batch_config.ttl_ms = 60000u;
+        batch_config.batch_interval_ms = 100u;
+        batch_config.batch_min = 2u;
+        batch_config.batch_max = 2u;
+        batch_config.cover_enabled = 1;
+        batch_config.cover_route = route;
+        batch_client = junq_client_new(&batch_config);
+        JUNQ_TEST_CHECK(batch_client != NULL);
+        if (batch_client != NULL) {
+            const junq_client_stats *bstats;
+
+            JUNQ_TEST_CHECK_EQ(junq_client_send_onion(
+                                   batch_client, &route, &recipient,
+                                   (const uint8_t *)batch_message,
+                                   sizeof(batch_message) - 1u, 3000u,
+                                   route_id),
+                               JUNQ_OK);
+            JUNQ_TEST_CHECK_EQ(junq_client_tick(batch_client, 3000u),
+                               JUNQ_OK);
+            JUNQ_TEST_CHECK_EQ(junq_client_tick(batch_client, 3100u),
+                               JUNQ_OK);
+            pump_until(&seed, 3100u, &recipient_ctx.count, 4u, 200u);
+            JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 4u);
+            bstats = junq_client_stats_get(batch_client);
+            JUNQ_TEST_CHECK(bstats != NULL);
+            if (bstats != NULL) {
+                JUNQ_TEST_CHECK_EQ(bstats->queued, 1u);
+                JUNQ_TEST_CHECK_EQ(bstats->sent, 1u);
+                JUNQ_TEST_CHECK_EQ(bstats->cover_sent, 1u);
+            }
+
+            JUNQ_TEST_CHECK_EQ(junq_client_send_onion(
+                                   batch_client, &route, &recipient,
+                                   (const uint8_t *)batch_message,
+                                   sizeof(batch_message) - 1u, 3100u,
+                                   route_id),
+                               JUNQ_OK);
+            JUNQ_TEST_CHECK_EQ(junq_client_send_onion(
+                                   batch_client, &route, &recipient,
+                                   (const uint8_t *)batch_message,
+                                   sizeof(batch_message) - 1u, 3100u,
+                                   route_id),
+                               JUNQ_OK);
+            JUNQ_TEST_CHECK_EQ(junq_client_tick(batch_client, 3100u),
+                               JUNQ_OK);
+            JUNQ_TEST_CHECK_EQ(junq_client_tick(batch_client, 3200u),
+                               JUNQ_OK);
+            pump_until(&seed, 3200u, &recipient_ctx.count, 6u, 200u);
+            JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 6u);
+            if (bstats != NULL) {
+                JUNQ_TEST_CHECK_EQ(bstats->sent, 3u);
+                JUNQ_TEST_CHECK_EQ(bstats->cover_sent, 1u);
+            }
+        }
+    }
+
 cleanup:
+    junq_client_free(batch_client);
     junq_cover_free(cover);
     junq_client_free(compact_client);
     junq_client_free(client);
