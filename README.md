@@ -150,8 +150,10 @@ ctest --test-dir build --output-on-failure
   финальный, а `cipher_len` выдаёт глубину.
 - Нет circuit handshake и per-route circuit; jnet-линки постоянные, но
   onion-ячейки идут датаграммами.
-- Cover первого уровня есть, но не полная неотличимость: cover не платит
-  Argon2id; batching включается явно и не устраняет различие по тикету.
+- Cover первого уровня есть и целится в глобального наблюдателя, а не в
+  relay: входной relay может отличить cover по отсутствию тикета.
+- При `cover_enabled` batching держит `batch_max <= batch_min`, чтобы за
+  tick уходило ровно `batch_min` ячеек без всплесков от real-трафика.
 - Публичный cover-шум смешивается в entropy pool beacon'а, но security
   root остаётся секретный random честного участника.
 - Размеры и время отправки видны наблюдателю.

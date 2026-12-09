@@ -90,6 +90,16 @@ junq_client *junq_client_new(const junq_client_config *config)
         if (!client->cover_enabled && client->batch_min > client->batch_max) {
             client->batch_min = client->batch_max;
         }
+        /*
+         * Constant-rate cover: never emit more than batch_min cells per tick,
+         * otherwise real traffic creates a visible burst above the cover
+         * baseline.
+         */
+        if (client->cover_enabled && client->batch_max > client->batch_min) {
+            junq_secure_zero(&client->identity, sizeof(client->identity));
+            free(client);
+            return NULL;
+        }
     }
     return client;
 }
