@@ -41,6 +41,9 @@ size_t junq_policy_max_message(const junq_policy *policy);
 /* Maximum envelope size that fits the policy's cell/hops. */
 size_t junq_policy_max_envelope(const junq_policy *policy);
 
+/* Actual envelope size for this policy (padded plaintext + tag + signature). */
+size_t junq_policy_envelope_size(const junq_policy *policy);
+
 /* Sizes derived from the alg ids, exposed for serializers. */
 size_t junq_policy_cell_header_size(const junq_policy *policy);
 size_t junq_policy_onion_layer_overhead(const junq_policy *policy);

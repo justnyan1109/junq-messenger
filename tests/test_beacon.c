@@ -149,6 +149,40 @@ static void test_fallback(void)
     net_free(&net);
 }
 
+static void test_entropy(void)
+{
+    junq_node_id id = make_id(8u);
+    junq_beacon_config config;
+    junq_beacon *beacon;
+    uint8_t digest0[JUNQ_HASH_SIZE];
+    uint8_t digest1[JUNQ_HASH_SIZE];
+    uint8_t digest2[JUNQ_HASH_SIZE];
+    static const uint8_t cover[] = "cover cell bytes";
+
+    JUNQ_TEST_CHECK_EQ(junq_beacon_config_default(&id, &config), JUNQ_OK);
+    beacon = junq_beacon_new(&config, NULL, NULL);
+    JUNQ_TEST_CHECK(beacon != NULL);
+    if (beacon == NULL) {
+        return;
+    }
+    JUNQ_TEST_CHECK_EQ(junq_beacon_entropy_digest(beacon, digest0), JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_beacon_mix_entropy(beacon, cover,
+                                               sizeof(cover) - 1u, 10u),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_beacon_entropy_digest(beacon, digest1), JUNQ_OK);
+    JUNQ_TEST_CHECK(!junq_ct_equal(digest0, digest1, JUNQ_HASH_SIZE));
+    JUNQ_TEST_CHECK_EQ(junq_beacon_mix_entropy(beacon, cover,
+                                               sizeof(cover) - 1u, 10u),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_beacon_entropy_digest(beacon, digest2), JUNQ_OK);
+    JUNQ_TEST_CHECK(!junq_ct_equal(digest1, digest2, JUNQ_HASH_SIZE));
+    JUNQ_TEST_CHECK_EQ(junq_beacon_mix_entropy(beacon, NULL, 1u, 0u),
+                       JUNQ_ERR_INVALID);
+    JUNQ_TEST_CHECK_EQ(junq_beacon_entropy_digest(NULL, digest0),
+                       JUNQ_ERR_INVALID);
+    junq_beacon_free(beacon);
+}
+
 static void test_invalid(void)
 {
     junq_node_id id = make_id(9u);
@@ -186,6 +220,7 @@ int main(void)
 {
     test_seed_agreement();
     test_fallback();
+    test_entropy();
     test_invalid();
     return junq_test_finish("test_beacon");
 }

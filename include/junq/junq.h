@@ -7,6 +7,7 @@
 #include "junq/client.h"
 #include "junq/clock.h"
 #include "junq/config.h"
+#include "junq/cover.h"
 #include "junq/crypto.h"
 #include "junq/envelope.h"
 #include "junq/identity.h"

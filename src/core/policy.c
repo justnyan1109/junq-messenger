@@ -75,6 +75,23 @@ size_t junq_policy_max_envelope(const junq_policy *policy)
     return cell - overhead;
 }
 
+size_t junq_policy_envelope_size(const junq_policy *policy)
+{
+    size_t ct_len;
+    size_t sig_len;
+
+    if (policy == NULL) {
+        return 0u;
+    }
+    ct_len = junq_kem_ciphertext_size(policy->e2e_kem);
+    sig_len = junq_signature_size(policy->e2e_sig);
+    if (ct_len == 0u || sig_len == 0u || policy->plaintext_size < 2u) {
+        return 0u;
+    }
+    return JUNQ_POLICY_ENVELOPE_COMMON + ct_len + policy->plaintext_size +
+           JUNQ_TAG_SIZE + sig_len;
+}
+
 size_t junq_policy_max_message(const junq_policy *policy)
 {
     size_t envelope;

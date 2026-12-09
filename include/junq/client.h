@@ -39,6 +39,16 @@ junq_status junq_client_send_onion(
     size_t message_len, uint64_t now_ms,
     uint8_t out_route_id[JUNQ_ROUTE_ID_SIZE]);
 
+/*
+ * Sends a valid onion cell of the same size as policy data cells, but with a
+ * COVER envelope. Intermediate relays peel/forward it exactly like DATA; the
+ * final service drops it. No Argon2id ticket is attached (cover is cheap).
+ */
+junq_status junq_client_send_cover(junq_client *client,
+                                   const junq_onion_route *route,
+                                   uint64_t now_ms,
+                                   uint8_t out_route_id[JUNQ_ROUTE_ID_SIZE]);
+
 #ifdef __cplusplus
 }
 #endif

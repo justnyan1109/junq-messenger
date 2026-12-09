@@ -1,5 +1,6 @@
 #include "junq/beacon.h"
 #include "junq/client.h"
+#include "junq/cover.h"
 #include "junq/envelope.h"
 #include "junq/onion.h"
 #include "junq/pow.h"
@@ -141,6 +142,7 @@ int main(void)
     junq_beacon *beacons[NODE_COUNT] = {NULL, NULL, NULL, NULL};
     junq_client *client = NULL;
     junq_client *compact_client = NULL;
+    junq_cover *cover = NULL;
     junq_identity identities[NODE_COUNT];
     junq_identity recipient;
     junq_manual_clock manual;
@@ -417,7 +419,45 @@ int main(void)
     JUNQ_TEST_CHECK(memcmp(recipient_ctx.data, compact_message,
                            sizeof(compact_message) - 1u) == 0);
 
+    /* Cover must be a valid onion cell and must not reach the recipient. */
+    {
+        const junq_service_stats *r3 = junq_service_stats_get(services[IDX_R3]);
+        uint64_t cover_before;
+
+        JUNQ_TEST_CHECK(r3 != NULL);
+        cover_before = (r3 != NULL) ? r3->cover_drops : 0u;
+        JUNQ_TEST_CHECK_EQ(junq_client_send_cover(client, &route, 3000u,
+                                                  route_id),
+                           JUNQ_OK);
+        pump_rounds(&seed, 3000u, 50u);
+        JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 3u);
+        JUNQ_TEST_CHECK(r3 != NULL && r3->cover_drops > cover_before);
+
+        {
+            junq_cover_config cover_config;
+
+            memset(&cover_config, 0, sizeof(cover_config));
+            cover_config.client = client;
+            cover_config.route = route;
+            cover_config.interval_ms = 100u;
+            cover_config.jitter_ms = 0u;
+            cover = junq_cover_new(&cover_config);
+            JUNQ_TEST_CHECK(cover != NULL);
+            if (cover != NULL) {
+                JUNQ_TEST_CHECK_EQ(junq_cover_tick(cover, 3000u), JUNQ_OK);
+                JUNQ_TEST_CHECK_EQ(junq_cover_tick(cover, 3100u), JUNQ_OK);
+                junq_manual_clock_set(&manual, 3100u);
+                pump_rounds(&seed, 3100u, 50u);
+                JUNQ_TEST_CHECK_EQ(junq_cover_sent(cover), 1u);
+                JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 3u);
+                JUNQ_TEST_CHECK(r3 != NULL &&
+                                r3->cover_drops > cover_before + 1u);
+            }
+        }
+    }
+
 cleanup:
+    junq_cover_free(cover);
     junq_client_free(compact_client);
     junq_client_free(client);
     for (i = NODE_COUNT; i-- > 0u;) {

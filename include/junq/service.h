@@ -27,6 +27,7 @@ typedef struct junq_service_stats {
     uint64_t pow_fail;
     uint64_t forwarded;
     uint64_t delivered;
+    uint64_t cover_drops;
 } junq_service_stats;
 
 /*

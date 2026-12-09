@@ -173,6 +173,9 @@ junq_status junq_service_on_cell(junq_service *service,
     if (service == NULL || src == NULL || data == NULL) {
         return JUNQ_ERR_INVALID;
     }
+    if (service->beacon != NULL) {
+        (void)junq_beacon_mix_entropy(service->beacon, data, len, now_ms);
+    }
     service->stats.cells_rx++;
 
     status = junq_cell_parse(data, len, &header, &cipher, &cipher_len);
@@ -226,6 +229,12 @@ junq_status junq_service_on_cell(junq_service *service,
     }
 
     if (peeled.is_final) {
+        if (peeled.payload_len >= 4u &&
+            peeled.payload[0] == JUNQ_ENVELOPE_VERSION &&
+            peeled.payload[3] == (uint8_t)JUNQ_ENVELOPE_COVER) {
+            service->stats.cover_drops++;
+            return JUNQ_OK;
+        }
         if (service->on_envelope == NULL) {
             service->stats.cells_dropped++;
             return JUNQ_ERR_STATE;
@@ -262,17 +271,18 @@ static void junq_service_recv(void *ctx, const junq_node_id *src,
     if (service == NULL || src == NULL || data == NULL) {
         return;
     }
+    if (junq_service_now(service, &now_ms) != JUNQ_OK) {
+        now_ms = 0u;
+    }
     if (channel == JUNQ_CHANNEL_CONTROL) {
         if (service->beacon != NULL) {
+            (void)junq_beacon_mix_entropy(service->beacon, data, len, now_ms);
             (void)junq_beacon_on_message(service->beacon, src, data, len);
         }
         return;
     }
     if (channel != JUNQ_CHANNEL_CELL) {
         return;
-    }
-    if (junq_service_now(service, &now_ms) != JUNQ_OK) {
-        now_ms = 0u;
     }
     (void)junq_service_on_cell(service, src, data, len, now_ms);
 }

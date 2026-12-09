@@ -98,6 +98,18 @@ junq_status junq_beacon_latest_seed(const junq_beacon *beacon,
 
 uint64_t junq_beacon_current_epoch(const junq_beacon *beacon);
 
+/*
+ * Mixes observed bytes (including cover cells) into the local entropy pool.
+ * The next epoch reveal is SHA256(secret_random || pool), so cover noise
+ * contributes variability, but the secret random remains the security root.
+ */
+junq_status junq_beacon_mix_entropy(junq_beacon *beacon, const void *data,
+                                    size_t len, uint64_t now_ms);
+
+/* Diagnostic/test view of the current 32-byte pool. */
+junq_status junq_beacon_entropy_digest(const junq_beacon *beacon,
+                                       uint8_t out[JUNQ_HASH_SIZE]);
+
 #ifdef __cplusplus
 }
 #endif

@@ -15,7 +15,8 @@ int main(void)
     JUNQ_TEST_CHECK_EQ(policy.cell_size, 16384u);
     JUNQ_TEST_CHECK_EQ(junq_policy_validate(&policy), JUNQ_OK);
     JUNQ_TEST_CHECK_EQ(junq_policy_max_message(&policy), 6142u);
-    JUNQ_TEST_CHECK(junq_policy_max_envelope(&policy) >= 10767u);
+    JUNQ_TEST_CHECK(junq_policy_max_envelope(&policy) >= 10769u);
+    JUNQ_TEST_CHECK_EQ(junq_policy_envelope_size(&policy), 10769u);
     JUNQ_TEST_CHECK_EQ(junq_policy_cell_header_size(&policy), 1149u);
     JUNQ_TEST_CHECK_EQ(junq_policy_onion_layer_overhead(&policy), 1172u);
 
@@ -28,6 +29,7 @@ int main(void)
     policy.hop_count = 3u;
     JUNQ_TEST_CHECK_EQ(junq_policy_validate(&policy), JUNQ_OK);
     JUNQ_TEST_CHECK_EQ(junq_policy_max_message(&policy), 2046u);
+    JUNQ_TEST_CHECK_EQ(junq_policy_envelope_size(&policy), 6673u);
     JUNQ_TEST_CHECK_EQ(junq_policy_cell_header_size(&policy), 61u);
     JUNQ_TEST_CHECK_EQ(junq_policy_onion_layer_overhead(&policy), 84u);
 
@@ -40,6 +42,7 @@ int main(void)
     policy.hop_count = 3u;
     JUNQ_TEST_CHECK_EQ(junq_policy_validate(&policy), JUNQ_OK);
     JUNQ_TEST_CHECK_EQ(junq_policy_max_message(&policy), 2046u);
+    JUNQ_TEST_CHECK_EQ(junq_policy_envelope_size(&policy), 2276u);
     JUNQ_TEST_CHECK_EQ(junq_policy_cell_header_size(&policy), 61u);
     JUNQ_TEST_CHECK_EQ(junq_policy_max_envelope(&policy), 3655u);
 

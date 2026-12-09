@@ -10,6 +10,7 @@
 - seed commit/reveal с эпохами и fallback;
 - Argon2id route ticket (params 0/1);
 - динамическая `junq_policy`: onion/e2e/sig/cell/plaintext/hops отдельно;
+- cover-ячейки + scheduler и entropy pool из наблюдений;
 - `junq_service` + `junq_client`;
 - loopback E2E A → R1 → R2 → R3 → B, включая `compact` профиль
   (`test_e2e_onion`).
@@ -61,8 +62,15 @@ token, persistent identity, fuzz, cover/batching.
 - Глобальный наблюдатель не покрыт.
 - Нет circuit handshake и нет постоянного per-route circuit. jnet держит
   постоянные TCP-линки, но onion-ячейки идут как датаграммы по `next_hop`.
-- **Cover/noise пока нет.** Нельзя называть текущий трафик неотличимым:
-  реальные и пустые интервалы различаются по времени и размеру.
+- Cover первого уровня уже есть: валидная onion-ячейка того же размера,
+  финальный узел её дропает, scheduler шлёт с фиксированным интервалом +
+  jitter. Это ещё не полная неотличимость: cover не платит Argon2id
+  (входной relay может отличить по отсутствию тикета), реальные сообщения
+  добавляют ячейки сверх темпа, батчинга нет.
+- Cover/data наблюдения смешиваются в entropy pool beacon'а; reveal =
+  SHA256(secret_random || pool). Публичный шум даёт вариативность, но не
+  заменяет секретный reveal: adversar может влиять на pool, поэтому
+  security root — secret random хотя бы одного честного участника.
 - Argon2id-тикет проверяет только входной relay. Прямая инъекция в
   следующий hop может обойти оплату. Admission token/circuit handshake —
   позже.
@@ -522,25 +530,30 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 
 ## 10. Cover, circuit and persistent links
 
-Текущее состояние:
+Сделано:
 
-- jnet-линки между сервисными нодами постоянные (TCP + reconnect), но это
-  не circuit: `junq` отправляет каждую onion-ячейку как датаграмму.
-- Cover/noise не реализованы. Простой `type=COVER` в открытом заголовке
-  был бы отличим, поэтому такой вариант не годится.
-- Реальные сообщения идут без батчинга; интервалы видны.
+- `junq_client_send_cover`: cover envelope, валидная onion-ячейка того же
+  размера; промежуточные relay не отличают её от DATA.
+- `junq_cover`: scheduler с `interval_ms` и jitter; отправляет не чаще
+  одной ячейки за tick.
+- финальный service дропает cover по типу envelope, метрика
+  `cover_drops`.
+- cover/data/control наблюдения смешиваются в entropy pool beacon'а;
+  reveal следующей эпохи зависит от pool и секретного random.
 
-План:
+Ограничения:
 
-1. Cover-ячейки должны быть **валидными onion-ячейками** того же размера:
-   случайный 3-hop маршрут, случайный cover envelope, финальный узел
-   дропает. Промежуточный relay не отличает cover от DATA.
-2. Планировщик: фиксированный интервал и jitter; отправка cover даже без
-   реального трафика; батчинг реальных ячеек в тот же тик.
-3. Circuit handshake: состояние на relay, отдельный admission token,
-   чтобы закрыть обход Argon2id и убрать `cipher_len`-утечку глубины.
-4. Пока этого нет, в README/доках писать: приватность неполная, первый
-   relay видит отправителя, финальный — destination service.
+- cover не платит Argon2id, поэтому входной relay видит отсутствие тикета;
+- реальные сообщения добавляют ячейки сверх cover-темпа, батчинга нет;
+- нет circuit handshake/admission token; глобальный наблюдатель всё ещё
+  может корреллировать объём/тайминг.
+
+Дальше:
+
+1. Батчинг: реальные + cover до `batch_min`, один tick.
+2. Circuit handshake: состояние на relay, admission token, один Argon2id
+   на circuit, data-ячейки без per-cell KEM/PoW.
+3. Только после этого можно говорить о более сильной неотличимости.
 
 ## 11. Acceptance
 

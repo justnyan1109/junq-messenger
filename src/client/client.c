@@ -127,3 +127,47 @@ junq_status junq_client_send_onion(
     }
     return status;
 }
+
+junq_status junq_client_send_cover(junq_client *client,
+                                   const junq_onion_route *route,
+                                   uint64_t now_ms,
+                                   uint8_t out_route_id[JUNQ_ROUTE_ID_SIZE])
+{
+    uint8_t envelope[JUNQ_ENVELOPE_MAX_SIZE];
+    size_t envelope_len;
+    junq_cell cell;
+    junq_status status;
+
+    (void)now_ms;
+    if (client == NULL || route == NULL || route->hop_count == 0u ||
+        route->hop_count > JUNQ_ONION_MAX_HOPS ||
+        route->hop_count != client->policy.hop_count) {
+        return JUNQ_ERR_INVALID;
+    }
+    envelope_len = junq_policy_envelope_size(&client->policy);
+    if (envelope_len == 0u || envelope_len > sizeof(envelope) ||
+        envelope_len > junq_policy_max_envelope(&client->policy)) {
+        return JUNQ_ERR_LIMIT;
+    }
+    status = junq_random(envelope, envelope_len);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    envelope[0] = JUNQ_ENVELOPE_VERSION;
+    envelope[1] = (uint8_t)client->policy.e2e_kem;
+    envelope[2] = (uint8_t)client->policy.e2e_sig;
+    envelope[3] = (uint8_t)JUNQ_ENVELOPE_COVER;
+    status = junq_onion_build(route, &client->policy, envelope, envelope_len,
+                              NULL, &cell);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    if (out_route_id != NULL) {
+        status = junq_random(out_route_id, JUNQ_ROUTE_ID_SIZE);
+        if (status != JUNQ_OK) {
+            return status;
+        }
+    }
+    return junq_transport_send(client->transport, &route->hops[0].node_id,
+                               JUNQ_CHANNEL_CELL, cell.bytes, cell.len);
+}
