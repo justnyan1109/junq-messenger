@@ -560,6 +560,8 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 - peer policy: optional allow-list `{node_id, required_roles}`. Если
   `require_peer_policy`, descriptors от неизвестных node/ролей
   отбрасываются; forwarded не может понизить direct descriptor.
+- политика грузится из `junq_config`: `trust.require_peer_policy`,
+  `trust.allow_transitive`, `trust.peer.N = <64 hex>:relay,storage,...`.
 - `junq_circuit_close` шлёт close-ячейку, relay снимают state hop by hop.
 - cover/data/control наблюдения смешиваются в entropy pool beacon'а;
   cover/data — через секретное сэмплирование (`entropy_sample_bits`,

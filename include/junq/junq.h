@@ -21,6 +21,7 @@
 #include "junq/replay.h"
 #include "junq/roles.h"
 #include "junq/service.h"
+#include "junq/service_policy.h"
 #include "junq/status.h"
 #include "junq/transport.h"
 

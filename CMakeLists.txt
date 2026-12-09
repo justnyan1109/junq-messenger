@@ -32,6 +32,7 @@ add_library(junq_core STATIC
     src/beacon/beacon.c
     src/beacon/pow.c
     src/service/service.c
+    src/service/service_policy.c
     src/client/client.c
     src/circuit/circuit_wire.c
     src/cover/cover.c
@@ -99,6 +100,7 @@ if(JUNQ_BUILD_TESTS)
         tests/test_policy.c
         tests/test_roles.c
         tests/test_descriptor.c
+        tests/test_service_policy.c
         tests/test_loopback.c
         tests/test_crypto.c
         tests/test_identity.c
