@@ -47,7 +47,7 @@ jnet даёт:
   ошибки `NO_ROUTE`/`AGAIN`/`LIMIT`/`BUSY`;
 - jnet подключён как submodule `third_party/jnet` (коммит `3d9b01b`);
 - постквантовая identity: Ed25519+ML-DSA-65 и X25519+ML-KEM-768;
-- envelope 6671 B: hybrid KEM, ChaCha20-Poly1305, hybrid подпись, padding;
+- envelope 10767 B: hybrid KEM, ChaCha20-Poly1305, hybrid подпись, padding;
 - ячейка 16384 B, replay-окно, 3-hop onion с hybrid KEM на каждом слое;
 - минимальный seed-генератор: commit/reveal, эпохи, порог, fallback;
 - оплата маршрута: один Argon2id-тикет на 3-hop маршрут (params 0 для
@@ -143,7 +143,7 @@ ctest --test-dir build --output-on-failure
 - Глобальный пассивный/активный наблюдатель не покрыт.
 - Приватность по умолчанию `off`: без cover, батчинга и лишних задержек.
 - Onion v0 stateless: receipts в `strong` отключены.
-- Максимум сообщения — 2046 байт, фрагментации нет; ячейка 16 KiB,
+- Максимум сообщения — 6142 байта, фрагментации нет; ячейка 16 KiB,
   3 hop'а, ~48 KiB трафика на сообщение.
 - Искусственных задержек/batching/cover нет; Argon2id params 1 добавляет
   ~1.5 s на клиенте и ~1.5 s на входном relay на каждое сообщение.

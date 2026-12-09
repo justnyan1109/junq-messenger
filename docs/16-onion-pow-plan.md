@@ -52,7 +52,7 @@ token, persistent identity, fuzz, cover/batching.
 - Нет double ratchet: компрометация статического hybrid KEM-ключа
   получателя раскрывает старые сообщения.
 - Ячейка 16 KiB, а не 4 KiB: hybrid KEM ciphertext (1120 B) и hybrid
-  envelope (6671 B) не помещаются в 4 KiB.
+  envelope (10767 B) не помещаются в 4 KiB.
 
 ## 3. Argon2id: расчёт сложности
 
@@ -265,11 +265,11 @@ expires_at_ms    8
 kem_ct        1120   X25519+ML-KEM-768 ciphertext
 nonce           12
 payload_len      2   ciphertext length, includes tag
-payload       2064
+payload       6160   6144 plaintext + 16 tag
 signature     3373   Ed25519 sig || ML-DSA-65 sig
 ```
 
-Итого `JUNQ_ENVELOPE_SIZE = 1234 + 2064 + 3373 = 6671` байт.
+Итого `JUNQ_ENVELOPE_SIZE = 1234 + 6160 + 3373 = 10767` байт.
 
 - E2E: hybrid KEM shared secret → HKDF-SHA256 → ChaCha20-Poly1305.
 - AAD = envelope header before payload (1234 bytes).
@@ -284,7 +284,7 @@ message    real_len
 padding    random до JUNQ_ENVELOPE_PLAINTEXT_SIZE
 ```
 
-- `JUNQ_ENVELOPE_PLAINTEXT_SIZE = 2048`; максимум сообщения 2046 байт.
+- `JUNQ_ENVELOPE_PLAINTEXT_SIZE = 6144`; максимум сообщения 6142 байта.
 - Это фиксирует размер plaintext и не выдаёт длину текста.
 - Contact-файл хранит пару `(hybrid signing pk, hybrid KEM pk)`.
 - Human-readable адрес — представление хеша пары, не новый trust-механизм.
@@ -295,8 +295,8 @@ padding    random до JUNQ_ENVELOPE_PLAINTEXT_SIZE
 
 | Параметр | Значение |
 |---|---|
-| Максимум сообщения | **2046 байт** |
-| Envelope | 6671 байт |
+| Максимум сообщения | **6142 байта** |
+| Envelope | 10767 байт |
 | Ячейка | 16384 байт |
 | Hop'ов в onion | 3 |
 | Трафик на сообщение | ~48 KiB (3 × 16 KiB) |
@@ -315,7 +315,7 @@ padding    random до JUNQ_ENVELOPE_PLAINTEXT_SIZE
   seed пока не задан;
 - первое сообщение по jnet может ждать установки E2E-сессии.
 
-Фрагментации сообщений нет: больше 2046 байт отклоняется. Для больших
+Фрагментации сообщений нет: больше 6142 байт отклоняется. Для больших
 сообщений нужен либо chunking по нескольким ячейкам, либо увеличение
 `JUNQ_CELL_SIZE` (jnet channel позволяет до ~65 KiB, но трафик растёт
 линейно).
@@ -395,10 +395,10 @@ src/client/         client send
 
 | | hybrid PQ | EC-only |
 |---|---|---|
-| Envelope | 6671 B | ~2274 B |
+| Envelope (2 KB payload) | 6671 B | ~2274 B |
 | Cell | 16384 B | ~4096 B |
 | Трафик на 3 hop | ~48 KiB | ~12 KiB |
-| Макс. сообщение | 2046 B | 2046 B (или ~3.4 KB в 4 KiB cell) |
+| Макс. сообщение | 6142 B | 2046 B (2 KB plaintext) |
 | PQ E2E | да | нет |
 
 Экономия реальная, но теряется harvest-now-decrypt-later защита для
@@ -419,7 +419,7 @@ Overkill — не PQ сам по себе, а **полный KEM+подпись 
 
 ### Практический компромисс
 
-- `pq` (default): hybrid E2E, 16 KiB cell, 2046 B.
+- `pq` (default): hybrid E2E, 16 KiB cell, 6142 B.
 - `ec` (dev/perf, явный профиль): X25519+Ed25519, 4 KiB cell, ~12 KiB
   трафика. Не включать по умолчанию и честно писать «не PQ».
 - `ec-onion` (компромисс): onion-слои X25519, E2E envelope остаётся
