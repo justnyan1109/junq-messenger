@@ -25,7 +25,7 @@
 | CMake | 4.5.1 | ок |
 | Ninja | есть в mingw64/bin | ок |
 | OpenSSL | заголовки в `C:\msys64\mingw64\include\openssl` | примитивы доступны |
-| `third_party/jnet` | **отсутствует** | этап 3 (jnet adapter) заблокирован |
+| `third_party/jnet` | снапшот `3d9b01b`, 9.1 MB, read-only | этап 3 разблокирован |
 | git | нет в Windows PATH; есть в WSL 2.53 | репозиторий инициализирован через WSL |
 | WSL | Ubuntu, GCC 15.2 | Linux-сборка и ASan проверены |
 
@@ -237,8 +237,8 @@ typedef struct junq_transport_ops {
 | 0 | CMake, C17, warnings-as-errors, каркас, ctest | делается |
 | 1 | status, clock, buf, config + unit | делается |
 | 2 | transport + loopback + integration | делается |
-| 3 | jnet adapter, 2/3 узла, map snapshot | **заблокирован**: нет снапшота |
-| 4 | роли, descriptor, подпись | после этапа 3 |
+| 3 | jnet adapter, 2/3 узла, map snapshot | **сделано**: `test_jnet_transport` |
+| 4 | роли, descriptor, подпись | следующий |
 | 5 | envelope + cell + replay + fuzz | после этапа 4 |
 | 6 | onion 3 hop | после этапа 5 |
 | 7 | CLI и демо 3+2 | после этапа 6 |
@@ -287,9 +287,11 @@ docs/15-jnet-gaps.md
 - `ctest --test-dir build --output-on-failure` зелёный.
 - Loopback: A отправляет B, B получает; A→B→C с пересылкой в callback;
   переполнение, oversize и повторный вход отклоняются.
+- jnet: 3 узла A—B—C на loopback TCP, channel payload A→C через B, карта
+  содержит A/B/C, повторный вход и лимиты отклоняются.
 - Unit: лимиты buf/config, коды status, manual clock, роли.
 - README: сборка, тесты, честный статус и ограничения.
-- docs/15 фиксирует блокер jnet и отсутствие git.
+- docs/15 фиксирует состояние gaps; docs/16 — план onion/seed/PoW.
 
 ## 14. Откладывается
 

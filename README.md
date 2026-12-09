@@ -40,22 +40,25 @@ jnet даёт:
 
 ## Статус
 
-Реализованы этапы 0–2 сетевого каркаса:
+Реализованы этапы 0–3 сетевого каркаса:
 
 - библиотека `junq_core`: статусы, инъекция времени, буферы, конфиг,
   `node_id`, роли, снимок карты;
-- транспортный интерфейс и loopback-адаптер с ограниченными очередями,
-  защитой от реентера и явными ошибками (`NO_ROUTE`, `AGAIN`, `LIMIT`,
-  `BUSY`);
+- транспортный интерфейс, loopback-адаптер и адаптер jnet с ограниченными
+  очередями, защитой от реентера и явными ошибками (`NO_ROUTE`, `AGAIN`,
+  `LIMIT`, `BUSY`);
+- jnet подключён как read-only снапшот `third_party/jnet` (коммит
+  `3d9b01b`), тесты jnet/tools отключены;
+- проверен A—B—C на loopback TCP: channel payload A→C через B, карта
+  содержит все три узла;
 - бинарники `junq-node`, `junq-client`, `junqctl` собираются и отвечают на
-  `--version` / `--help` (сетевой функционал — на следующих этапах);
+  `--version` / `--help`;
 - unit- и integration-тесты, `ctest` зелёный.
 
-Не реализовано в этом проходе: адаптер jnet, envelope/cell/onion,
-3-hop демо. Причина — отсутствует вендорный снапшот `third_party/jnet`
-(коммит `3d9b01b`). Это зафиксировано в
-[`docs/15-jnet-gaps.md`](docs/15-jnet-gaps.md); план —
-[`docs/14-network-core-plan.md`](docs/14-network-core-plan.md).
+Дальше: E2E onion-сообщения, минимальный распределённый seed-генератор и
+PoW-оплата onion-маршрута. План и ограничения —
+[`docs/16-onion-pow-plan.md`](docs/16-onion-pow-plan.md). Текущий статус
+jnet-сверки — [`docs/15-jnet-gaps.md`](docs/15-jnet-gaps.md).
 
 ## Сборка и тесты
 
@@ -78,9 +81,9 @@ ctest --test-dir build --output-on-failure
 ```
 
 После сборки доступны `build/junq-node`, `build/junq-client`,
-`build/junqctl` (на Windows — с `.exe`). Демо из 3 сервисных нод и 2
-клиентов появится на этапе 7; сейчас loopback-сеть проверяется
-интеграционным тестом `test_loopback`.
+`build/junqctl` (на Windows — с `.exe`). Сеть проверяется тестами
+`test_loopback` и `test_jnet_transport` (3 узла A—B—C на loopback TCP).
+Полное демо из 3 сервисных нод и 2 клиентов появится после onion/seed/PoW.
 
 ## Ограничения
 
@@ -89,7 +92,7 @@ ctest --test-dir build --output-on-failure
 - Размеры и время отправки видны наблюдателю.
 - Глобальный пассивный/активный наблюдатель не покрыт.
 - Приватность по умолчанию `off`: без cover, батчинга и лишних задержек.
-- jnet-адаптер не собран, пока нет read-only снапшота jnet.
+- Onion v0 stateless: нет circuit handshake, receipts в `strong` отключены.
 
 ## Порядок чтения
 
