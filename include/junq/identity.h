@@ -46,6 +46,19 @@ junq_status junq_identity_verify(
     const uint8_t sign_pk[JUNQ_HYBRID_SIGN_PUBLIC_SIZE], const uint8_t *msg,
     size_t msg_len, const uint8_t sig[JUNQ_HYBRID_SIGNATURE_SIZE]);
 
+/*
+ * Suite views. Hybrid keys are concatenations, so the EC view is the first
+ * 32 bytes (X25519 / Ed25519 component). The returned pointers are borrowed.
+ */
+const uint8_t *junq_identity_kem_pk_for(const junq_identity *identity,
+                                        junq_kem_alg alg, size_t *out_len);
+const uint8_t *junq_identity_kem_sk_for(const junq_identity *identity,
+                                        junq_kem_alg alg, size_t *out_len);
+const uint8_t *junq_identity_sign_pk_for(const junq_identity *identity,
+                                         junq_sig_alg alg, size_t *out_len);
+const uint8_t *junq_identity_sign_sk_for(const junq_identity *identity,
+                                         junq_sig_alg alg, size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif

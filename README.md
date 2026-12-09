@@ -56,7 +56,10 @@ jnet даёт:
 - `junq_service` и `junq_client`; loopback integration
   A → R1 → R2 → R3 → B: relay пересылает ciphertext, получатель
   расшифровывает, неверный PoW и replay отклоняются;
-- 16 тестов, `ctest` зелёный; A—B—C на jnet loopback TCP.
+- динамическая `junq_policy`: независимо выбираются onion KEM, E2E KEM,
+  подпись, размер cell (4/8/16 KiB), размер plaintext и число hop'ов;
+  дефолт — hybrid PQ, `compact`/`ec` — явный выбор клиента;
+- 17 тестов, `ctest` зелёный; A—B—C на jnet loopback TCP.
 
 Пока не сделано: CLI-демо 3 ноды + 2 клиента поверх jnet, подписанные
 service descriptors, admission token, persistent identity, fuzz-таргеты.
@@ -147,8 +150,10 @@ ctest --test-dir build --output-on-failure
 - Глобальный пассивный/активный наблюдатель не покрыт.
 - Приватность по умолчанию `off`: без cover, батчинга и лишних задержек.
 - Onion v0 stateless: receipts в `strong` отключены.
-- Максимум сообщения — 6142 байта, фрагментации нет; ячейка 16 KiB,
-  3 hop'а, ~48 KiB трафика на сообщение.
+- Максимум сообщения в дефолтном `pq` — 6142 байта; в `compact`/`ec`
+  меньше (зависит от cell/plaintext policy). Фрагментации нет.
+- Дефолт: ячейка 16 KiB, 3 hop'а, ~48 KiB трафика на сообщение; клиент
+  может явно выбрать 8/4 KiB и более дешёвый профиль.
 - Искусственных задержек/batching/cover нет; Argon2id params 1 добавляет
   ~1.5 s на клиенте и ~1.5 s на входном relay на каждое сообщение.
 

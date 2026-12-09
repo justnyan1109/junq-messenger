@@ -9,8 +9,10 @@
 - ячейка 16384 B, replay-окно, 3-hop onion build/peel;
 - seed commit/reveal с эпохами и fallback;
 - Argon2id route ticket (params 0/1);
+- динамическая `junq_policy`: onion/e2e/sig/cell/plaintext/hops отдельно;
 - `junq_service` + `junq_client`;
-- loopback E2E A → R1 → R2 → R3 → B (`test_e2e_onion`).
+- loopback E2E A → R1 → R2 → R3 → B, включая `compact` профиль
+  (`test_e2e_onion`).
 
 Не реализовано: CLI-демо поверх jnet, подписанные descriptors, admission
 token, persistent identity, fuzz, cover/batching.
@@ -482,16 +484,31 @@ handshake, а сообщения защищать симметричным MAC.
 - Sender/recipient metadata (хеши в envelope, первый/финальный relay) —
   известное ограничение; решаем после cover/circuit.
 
-### Матрица профилей (план)
+### Политика: независимые оси (реализовано)
 
-Дефолт — `pq`. Остальные профили — явный выбор клиента; сервис принимает
-только разрешённые профили.
+Дефолт — `pq`. Клиент задаёт `junq_policy`:
 
-| profile | jnet | onion KEM | E2E KEM | подпись | cell | макс. сообщение | трафик 3 hop |
+```c
+typedef struct junq_policy {
+    junq_kem_alg onion_kem;
+    junq_kem_alg e2e_kem;
+    junq_sig_alg e2e_sig;
+    uint32_t cell_size;       /* 4096 / 8192 / 16384 */
+    uint32_t plaintext_size;  /* padded envelope plaintext */
+    uint8_t hop_count;        /* 1..3 */
+} junq_policy;
+```
+
+Сервис принимает `allowed_cell_sizes` и `allowed_onion_kems` (0 = все).
+Никакой жёсткой матрицы: можно смешивать любые поддерживаемые оси.
+
+Примеры (не жёсткая матрица, а комбинации осей):
+
+| combo | jnet | onion KEM | E2E KEM | подпись | cell | макс. сообщение | трафик 3 hop |
 |---|---|---|---|---|---|---|---|
 | `pq` (default) | hybrid | hybrid | hybrid | hybrid PQ | 16 KiB | 6142 B | ~48 KiB |
-| `compact` | hybrid | EC | hybrid | hybrid PQ | 8 KiB | ~3127 B | ~24 KiB |
-| `ec` | hybrid | EC | EC | Ed25519 | 4 KiB | ~3428 B | ~12 KiB |
+| `compact` | hybrid | EC | hybrid | hybrid PQ | 8 KiB | ~3124 B | ~24 KiB |
+| `ec` | hybrid | EC | EC | Ed25519 | 4 KiB | ~3425 B | ~12 KiB |
 | `ec-16k` | hybrid | EC | EC | Ed25519 | 16 KiB | ~11364 B | ~48 KiB |
 
 `compact` — компромисс: PQ сохраняется для содержимого и подписи, но
@@ -499,9 +516,9 @@ hop-ключи onion EC. `ec` — максимальная экономия, н�
 и аутентичность не PQ. `pq` остаётся дефолтом, пока клиент явно не выбрал
 дешевле.
 
-Чтобы это включить, нужен versioned cell/envelope: profile byte, variable
-header/cell size, variable envelope size, whitelist профилей на сервисе.
-Это следующий рефактор, а не текущее состояние.
+Формат уже versioned: cell header несёт `kem_alg` и длину, envelope несёт
+`kem_alg`/`sig_alg`, ячейка и envelope переменного размера. Сервис проверяет
+whitelist. Дефолт остаётся `pq`; дешёвые комбинации — явный выбор клиента.
 
 ## 10. Cover, circuit and persistent links
 

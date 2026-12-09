@@ -22,6 +22,7 @@ add_library(junq_core STATIC
     src/core/clock.c
     src/core/buf.c
     src/core/config.c
+    src/core/policy.c
     src/crypto/junq_crypto.c
     src/crypto/identity.c
     src/onion/envelope.c
@@ -92,6 +93,7 @@ if(JUNQ_BUILD_TESTS)
         tests/test_clock.c
         tests/test_buf.c
         tests/test_config.c
+        tests/test_policy.c
         tests/test_roles.c
         tests/test_loopback.c
         tests/test_crypto.c

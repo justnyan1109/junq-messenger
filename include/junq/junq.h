@@ -13,6 +13,7 @@
 #include "junq/map.h"
 #include "junq/node_id.h"
 #include "junq/onion.h"
+#include "junq/policy.h"
 #include "junq/pow.h"
 #include "junq/replay.h"
 #include "junq/roles.h"

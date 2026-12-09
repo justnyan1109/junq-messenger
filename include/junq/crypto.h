@@ -46,6 +46,35 @@ extern "C" {
 #define JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE \
     (JUNQ_KEY_SIZE + JUNQ_PQ_KEM_CIPHERTEXT_SIZE)
 
+typedef enum junq_kem_alg {
+    JUNQ_KEM_X25519 = 1,
+    JUNQ_KEM_X25519_MLKEM768 = 2
+} junq_kem_alg;
+
+typedef enum junq_sig_alg {
+    JUNQ_SIG_ED25519 = 1,
+    JUNQ_SIG_ED25519_MLDSA65 = 2
+} junq_sig_alg;
+
+size_t junq_kem_public_size(junq_kem_alg alg);
+size_t junq_kem_secret_size(junq_kem_alg alg);
+size_t junq_kem_ciphertext_size(junq_kem_alg alg);
+size_t junq_sig_public_size(junq_sig_alg alg);
+size_t junq_sig_secret_size(junq_sig_alg alg);
+size_t junq_signature_size(junq_sig_alg alg);
+
+junq_status junq_kem_keypair_alg(junq_kem_alg alg, uint8_t *pk, uint8_t *sk);
+junq_status junq_kem_encaps_alg(junq_kem_alg alg,
+                                const uint8_t *recipient_pk,
+                                uint8_t *ciphertext, uint8_t *shared);
+junq_status junq_kem_decaps_alg(junq_kem_alg alg, const uint8_t *recipient_sk,
+                                const uint8_t *ciphertext, uint8_t *shared);
+junq_status junq_sign_alg(junq_sig_alg alg, const uint8_t *sk,
+                          const uint8_t *msg, size_t msg_len, uint8_t *sig);
+junq_status junq_verify_alg(junq_sig_alg alg, const uint8_t *pk,
+                            const uint8_t *msg, size_t msg_len,
+                            const uint8_t *sig);
+
 /*
  * Thin wrappers over jnet_crypto_* (OpenSSL). These are primitives, not a
  * new construction. All functions are synchronous and non-blocking except

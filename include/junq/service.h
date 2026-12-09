@@ -46,6 +46,12 @@ typedef struct junq_service_config {
     junq_beacon *beacon;           /* borrowed, optional */
     uint8_t pow_params_id;
     int require_pow;
+    /*
+     * Optional whitelists. Zero means "all supported". Cell-size bits:
+     * 1=4096, 2=8192, 4=16384. KEM bits: 1<<alg.
+     */
+    uint32_t allowed_cell_sizes;
+    uint32_t allowed_onion_kems;
     junq_clock clock;              /* zero-initialized => system clock */
     junq_service_envelope_fn on_envelope;
     void *ctx;

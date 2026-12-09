@@ -340,6 +340,144 @@ junq_status junq_hybrid_kem_decaps(
         JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE, shared, &ss_len));
 }
 
+size_t junq_kem_public_size(junq_kem_alg alg)
+{
+    switch (alg) {
+    case JUNQ_KEM_X25519:
+        return JUNQ_KEY_SIZE;
+    case JUNQ_KEM_X25519_MLKEM768:
+        return JUNQ_HYBRID_KEM_PUBLIC_SIZE;
+    default:
+        return 0u;
+    }
+}
+
+size_t junq_kem_secret_size(junq_kem_alg alg)
+{
+    switch (alg) {
+    case JUNQ_KEM_X25519:
+        return JUNQ_KEY_SIZE;
+    case JUNQ_KEM_X25519_MLKEM768:
+        return JUNQ_HYBRID_KEM_SECRET_SIZE;
+    default:
+        return 0u;
+    }
+}
+
+size_t junq_kem_ciphertext_size(junq_kem_alg alg)
+{
+    switch (alg) {
+    case JUNQ_KEM_X25519:
+        return JUNQ_KEY_SIZE;
+    case JUNQ_KEM_X25519_MLKEM768:
+        return JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE;
+    default:
+        return 0u;
+    }
+}
+
+size_t junq_sig_public_size(junq_sig_alg alg)
+{
+    switch (alg) {
+    case JUNQ_SIG_ED25519:
+        return JUNQ_KEY_SIZE;
+    case JUNQ_SIG_ED25519_MLDSA65:
+        return JUNQ_HYBRID_SIGN_PUBLIC_SIZE;
+    default:
+        return 0u;
+    }
+}
+
+size_t junq_sig_secret_size(junq_sig_alg alg)
+{
+    switch (alg) {
+    case JUNQ_SIG_ED25519:
+        return JUNQ_KEY_SIZE;
+    case JUNQ_SIG_ED25519_MLDSA65:
+        return JUNQ_HYBRID_SIGN_SECRET_SIZE;
+    default:
+        return 0u;
+    }
+}
+
+size_t junq_signature_size(junq_sig_alg alg)
+{
+    switch (alg) {
+    case JUNQ_SIG_ED25519:
+        return JUNQ_SIGNATURE_SIZE;
+    case JUNQ_SIG_ED25519_MLDSA65:
+        return JUNQ_HYBRID_SIGNATURE_SIZE;
+    default:
+        return 0u;
+    }
+}
+
+junq_status junq_kem_keypair_alg(junq_kem_alg alg, uint8_t *pk, uint8_t *sk)
+{
+    switch (alg) {
+    case JUNQ_KEM_X25519:
+        return junq_x25519_keypair(pk, sk);
+    case JUNQ_KEM_X25519_MLKEM768:
+        return junq_hybrid_kem_keypair(pk, sk);
+    default:
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+}
+
+junq_status junq_kem_encaps_alg(junq_kem_alg alg,
+                                const uint8_t *recipient_pk,
+                                uint8_t *ciphertext, uint8_t *shared)
+{
+    switch (alg) {
+    case JUNQ_KEM_X25519:
+        return junq_x25519_encaps(recipient_pk, ciphertext, shared);
+    case JUNQ_KEM_X25519_MLKEM768:
+        return junq_hybrid_kem_encaps(recipient_pk, ciphertext, shared);
+    default:
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+}
+
+junq_status junq_kem_decaps_alg(junq_kem_alg alg, const uint8_t *recipient_sk,
+                                const uint8_t *ciphertext, uint8_t *shared)
+{
+    switch (alg) {
+    case JUNQ_KEM_X25519:
+        return junq_x25519_decaps(recipient_sk, ciphertext, shared);
+    case JUNQ_KEM_X25519_MLKEM768:
+        return junq_hybrid_kem_decaps(recipient_sk, ciphertext, shared);
+    default:
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+}
+
+junq_status junq_sign_alg(junq_sig_alg alg, const uint8_t *sk,
+                          const uint8_t *msg, size_t msg_len, uint8_t *sig)
+{
+    switch (alg) {
+    case JUNQ_SIG_ED25519:
+        return junq_ed25519_sign(sk, msg, msg_len, sig);
+    case JUNQ_SIG_ED25519_MLDSA65:
+        return junq_hybrid_sign(sk, msg, msg_len, sig);
+    default:
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+}
+
+junq_status junq_verify_alg(junq_sig_alg alg, const uint8_t *pk,
+                            const uint8_t *msg, size_t msg_len,
+                            const uint8_t *sig)
+{
+    switch (alg) {
+    case JUNQ_SIG_ED25519:
+        return junq_ed25519_verify(pk, msg, msg_len, sig);
+    case JUNQ_SIG_ED25519_MLDSA65:
+        return junq_hybrid_verify(pk, msg, msg_len, sig);
+    default:
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+}
+
 junq_status junq_argon2id(const uint8_t *password, size_t password_len,
                           const uint8_t *salt, size_t salt_len,
                           uint32_t iterations, uint32_t memory_kib,

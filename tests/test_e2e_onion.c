@@ -98,13 +98,12 @@ static void on_recipient(void *ctx, const junq_node_id *prev_hop,
     recipient_ctx_t *recipient = (recipient_ctx_t *)ctx;
     size_t out_len = 0u;
 
-    if (prev_hop == NULL || envelope == NULL ||
-        len != JUNQ_ENVELOPE_SIZE) {
+    if (prev_hop == NULL || envelope == NULL || len == 0u) {
         recipient->last_status = JUNQ_ERR_INVALID;
         return;
     }
     recipient->last_status = junq_envelope_open(
-        &recipient->recipient, recipient->sender.sign_pk, envelope, now_ms,
+        &recipient->recipient, &recipient->sender, envelope, len, now_ms,
         recipient->data, sizeof(recipient->data), &out_len, NULL);
     if (recipient->last_status == JUNQ_OK) {
         recipient->count++;
@@ -114,16 +113,23 @@ static void on_recipient(void *ctx, const junq_node_id *prev_hop,
 }
 
 static void make_route(junq_onion_route *route, const junq_node_id *ids,
-                       const junq_identity *identities)
+                       const junq_identity *identities,
+                       const junq_policy *policy)
 {
     size_t i;
 
     memset(route, 0, sizeof(*route));
-    route->hop_count = 3u;
-    for (i = 0u; i < 3u; i++) {
+    route->hop_count = policy->hop_count;
+    for (i = 0u; i < route->hop_count; i++) {
+        size_t pk_len = 0u;
+        const uint8_t *pk = junq_identity_kem_pk_for(
+            &identities[IDX_R1 + i], policy->onion_kem, &pk_len);
+
         route->hops[i].node_id = ids[IDX_R1 + i];
-        memcpy(route->hops[i].kem_pk, identities[IDX_R1 + i].kem_pk,
-               JUNQ_HYBRID_KEM_PUBLIC_SIZE);
+        if (pk != NULL) {
+            memcpy(route->hops[i].kem_pk, pk, pk_len);
+            route->hops[i].kem_pk_len = pk_len;
+        }
     }
 }
 
@@ -134,6 +140,7 @@ int main(void)
     junq_service *services[NODE_COUNT] = {NULL, NULL, NULL, NULL};
     junq_beacon *beacons[NODE_COUNT] = {NULL, NULL, NULL, NULL};
     junq_client *client = NULL;
+    junq_client *compact_client = NULL;
     junq_identity identities[NODE_COUNT];
     junq_identity recipient;
     junq_manual_clock manual;
@@ -141,11 +148,15 @@ int main(void)
     seed_net seed;
     recipient_ctx_t recipient_ctx;
     junq_onion_route route;
+    junq_onion_route compact_route;
+    junq_policy compact_policy;
     junq_node_id ids[NODE_COUNT];
     uint8_t seed_epoch1[JUNQ_BEACON_SEED_SIZE];
     uint8_t seed_other[JUNQ_BEACON_SEED_SIZE];
     uint8_t route_id[JUNQ_ROUTE_ID_SIZE];
-    uint8_t envelope[JUNQ_ENVELOPE_SIZE];
+    uint8_t envelope[JUNQ_ENVELOPE_MAX_SIZE];
+    size_t envelope_len = 0u;
+    junq_policy policy;
     junq_cell cell;
     junq_route_ticket bad_ticket;
     junq_route_ticket good_ticket;
@@ -153,6 +164,7 @@ int main(void)
     uint64_t latest_epoch = 0u;
     int fallback = 0;
     static const char message[] = "post-quantum onion through three relays";
+    static const char compact_message[] = "compact: ec onion, pq envelope";
 
     memset(identities, 0, sizeof(identities));
     memset(&recipient, 0, sizeof(recipient));
@@ -232,11 +244,36 @@ int main(void)
         client_config.identity = &identities[IDX_A];
         client_config.transport = transports[IDX_A];
         client_config.beacon = beacons[IDX_A];
+        junq_policy_default(&client_config.policy);
         client_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
         client_config.ttl_ms = 60000u;
         client = junq_client_new(&client_config);
         JUNQ_TEST_CHECK(client != NULL);
         if (client == NULL) {
+            goto cleanup;
+        }
+    }
+
+    memset(&compact_policy, 0, sizeof(compact_policy));
+    compact_policy.onion_kem = JUNQ_KEM_X25519;
+    compact_policy.e2e_kem = JUNQ_KEM_X25519_MLKEM768;
+    compact_policy.e2e_sig = JUNQ_SIG_ED25519_MLDSA65;
+    compact_policy.cell_size = 8192u;
+    compact_policy.plaintext_size = 2048u;
+    compact_policy.hop_count = 3u;
+    {
+        junq_client_config client_config;
+
+        memset(&client_config, 0, sizeof(client_config));
+        client_config.identity = &identities[IDX_A];
+        client_config.transport = transports[IDX_A];
+        client_config.beacon = beacons[IDX_A];
+        client_config.policy = compact_policy;
+        client_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
+        client_config.ttl_ms = 60000u;
+        compact_client = junq_client_new(&client_config);
+        JUNQ_TEST_CHECK(compact_client != NULL);
+        if (compact_client == NULL) {
             goto cleanup;
         }
     }
@@ -260,10 +297,12 @@ int main(void)
         }
     }
 
-    make_route(&route, ids, identities);
+    junq_policy_default(&policy);
+    make_route(&route, ids, identities, &policy);
+    make_route(&compact_route, ids, identities, &compact_policy);
     junq_manual_clock_set(&manual, 2500u);
     JUNQ_TEST_CHECK_EQ(junq_client_send_onion(
-                           client, &route, recipient.kem_pk,
+                           client, &route, &recipient,
                            (const uint8_t *)message, sizeof(message) - 1u,
                            2500u, route_id),
                        JUNQ_OK);
@@ -306,16 +345,17 @@ int main(void)
     bad_ticket.epoch = 1u;
     bad_ticket.params_id = JUNQ_POW_PARAMS_TEST;
     JUNQ_TEST_CHECK_EQ(junq_envelope_seal(
-                           &identities[IDX_A], recipient.kem_pk,
+                           &identities[IDX_A], &recipient, &policy,
                            JUNQ_ENVELOPE_DATA, 0u, (const uint8_t *)"bad", 3u,
-                           2500u, 0u, NULL, envelope),
+                           2500u, 0u, NULL, envelope, sizeof(envelope),
+                           &envelope_len),
                        JUNQ_OK);
-    JUNQ_TEST_CHECK_EQ(junq_onion_build(&route, envelope, sizeof(envelope),
-                                        &bad_ticket, &cell),
+    JUNQ_TEST_CHECK_EQ(junq_onion_build(&route, &policy, envelope,
+                                        envelope_len, &bad_ticket, &cell),
                        JUNQ_OK);
     JUNQ_TEST_CHECK_EQ(junq_transport_send(transports[IDX_A], &ids[IDX_R1],
                                            JUNQ_CHANNEL_CELL, cell.bytes,
-                                           JUNQ_CELL_SIZE),
+                                           cell.len),
                        JUNQ_OK);
     pump_rounds(&seed, 3000u, 50u);
     JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 1u);
@@ -338,23 +378,23 @@ int main(void)
                            good_ticket.ticket),
                        JUNQ_OK);
     JUNQ_TEST_CHECK_EQ(junq_envelope_seal(
-                           &identities[IDX_A], recipient.kem_pk,
+                           &identities[IDX_A], &recipient, &policy,
                            JUNQ_ENVELOPE_DATA, 0u,
                            (const uint8_t *)"replay", 6u, 2500u, 0u, NULL,
-                           envelope),
+                           envelope, sizeof(envelope), &envelope_len),
                        JUNQ_OK);
-    JUNQ_TEST_CHECK_EQ(junq_onion_build(&route, envelope, sizeof(envelope),
-                                        &good_ticket, &cell),
+    JUNQ_TEST_CHECK_EQ(junq_onion_build(&route, &policy, envelope,
+                                        envelope_len, &good_ticket, &cell),
                        JUNQ_OK);
     JUNQ_TEST_CHECK_EQ(junq_transport_send(transports[IDX_A], &ids[IDX_R1],
                                            JUNQ_CHANNEL_CELL, cell.bytes,
-                                           JUNQ_CELL_SIZE),
+                                           cell.len),
                        JUNQ_OK);
     pump_until(&seed, 3000u, &recipient_ctx.count, 2u, 200u);
     JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 2u);
     JUNQ_TEST_CHECK_EQ(junq_transport_send(transports[IDX_A], &ids[IDX_R1],
                                            JUNQ_CHANNEL_CELL, cell.bytes,
-                                           JUNQ_CELL_SIZE),
+                                           cell.len),
                        JUNQ_OK);
     pump_rounds(&seed, 3000u, 50u);
     JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 2u);
@@ -364,7 +404,21 @@ int main(void)
         JUNQ_TEST_CHECK(r1 != NULL && r1->replay_drops >= 1u);
     }
 
+    /* Client-selected compact policy: EC onion, hybrid PQ envelope. */
+    JUNQ_TEST_CHECK_EQ(junq_client_send_onion(
+                           compact_client, &compact_route, &recipient,
+                           (const uint8_t *)compact_message,
+                           sizeof(compact_message) - 1u, 3000u, route_id),
+                       JUNQ_OK);
+    pump_until(&seed, 3000u, &recipient_ctx.count, 3u, 200u);
+    JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 3u);
+    JUNQ_TEST_CHECK_EQ(recipient_ctx.last_status, JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(recipient_ctx.len, sizeof(compact_message) - 1u);
+    JUNQ_TEST_CHECK(memcmp(recipient_ctx.data, compact_message,
+                           sizeof(compact_message) - 1u) == 0);
+
 cleanup:
+    junq_client_free(compact_client);
     junq_client_free(client);
     for (i = NODE_COUNT; i-- > 0u;) {
         junq_service_free(services[i]);

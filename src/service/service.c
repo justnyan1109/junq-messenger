@@ -20,6 +20,8 @@ struct junq_service {
     junq_beacon *beacon;
     uint8_t pow_params_id;
     int require_pow;
+    uint32_t allowed_cell_sizes;
+    uint32_t allowed_onion_kems;
     junq_clock clock;
     junq_service_envelope_fn on_envelope;
     void *ctx;
@@ -28,6 +30,35 @@ struct junq_service {
     size_t admission_next;
     junq_service_stats stats;
 };
+
+static int junq_service_cell_size_allowed(const junq_service *service,
+                                          uint32_t cell_size)
+{
+    uint32_t bit;
+
+    if (service->allowed_cell_sizes == 0u) {
+        return 1;
+    }
+    if (cell_size == 4096u) {
+        bit = 1u;
+    } else if (cell_size == 8192u) {
+        bit = 2u;
+    } else if (cell_size == 16384u) {
+        bit = 4u;
+    } else {
+        return 0;
+    }
+    return (service->allowed_cell_sizes & bit) != 0u;
+}
+
+static int junq_service_kem_allowed(const junq_service *service,
+                                    junq_kem_alg alg)
+{
+    if (service->allowed_onion_kems == 0u) {
+        return 1;
+    }
+    return (service->allowed_onion_kems & (1u << (uint32_t)alg)) != 0u;
+}
 
 static junq_status junq_service_now(junq_service *service, uint64_t *out_now)
 {
@@ -142,10 +173,6 @@ junq_status junq_service_on_cell(junq_service *service,
     if (service == NULL || src == NULL || data == NULL) {
         return JUNQ_ERR_INVALID;
     }
-    if (len != JUNQ_CELL_SIZE) {
-        service->stats.cells_dropped++;
-        return JUNQ_ERR_INVALID;
-    }
     service->stats.cells_rx++;
 
     status = junq_cell_parse(data, len, &header, &cipher, &cipher_len);
@@ -155,6 +182,11 @@ junq_status junq_service_on_cell(junq_service *service,
     }
     (void)cipher;
     (void)cipher_len;
+    if (!junq_service_cell_size_allowed(service, header.cell_size) ||
+        !junq_service_kem_allowed(service, header.kem_alg)) {
+        service->stats.cells_dropped++;
+        return JUNQ_ERR_UNSUPPORTED;
+    }
 
     if (header.type == JUNQ_CELL_COVER) {
         service->stats.cells_dropped++;
@@ -174,7 +206,8 @@ junq_status junq_service_on_cell(junq_service *service,
         return status;
     }
 
-    memcpy(cell.bytes, data, JUNQ_CELL_SIZE);
+    memcpy(cell.bytes, data, len);
+    cell.len = len;
     status = junq_onion_peel(&service->identity, &cell, &peeled);
     if (status != JUNQ_OK) {
         if (status == JUNQ_ERR_TTL) {
@@ -209,7 +242,7 @@ junq_status junq_service_on_cell(junq_service *service,
     }
     status = junq_transport_send(service->transport, &peeled.next_hop,
                                  JUNQ_CHANNEL_CELL, peeled.next_cell.bytes,
-                                 JUNQ_CELL_SIZE);
+                                 peeled.next_cell.len);
     if (status != JUNQ_OK) {
         service->stats.cells_dropped++;
         return status;
@@ -266,6 +299,8 @@ junq_service *junq_service_new(const junq_service_config *config)
     service->beacon = config->beacon;
     service->pow_params_id = config->pow_params_id;
     service->require_pow = (config->require_pow != 0) ? 1 : 0;
+    service->allowed_cell_sizes = config->allowed_cell_sizes;
+    service->allowed_onion_kems = config->allowed_onion_kems;
     service->clock = config->clock;
     service->on_envelope = config->on_envelope;
     service->ctx = config->ctx;

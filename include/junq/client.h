@@ -7,6 +7,7 @@
 #include "junq/beacon.h"
 #include "junq/identity.h"
 #include "junq/onion.h"
+#include "junq/policy.h"
 #include "junq/transport.h"
 
 #ifdef __cplusplus
@@ -17,6 +18,7 @@ typedef struct junq_client_config {
     const junq_identity *identity; /* borrowed, copied */
     junq_transport *transport;     /* borrowed */
     junq_beacon *beacon;           /* borrowed, must have a finalized seed */
+    junq_policy policy;            /* zero-initialized => PQ default */
     uint8_t pow_params_id;
     uint64_t ttl_ms;               /* 0 => 60000 */
 } junq_client_config;
@@ -33,8 +35,8 @@ void junq_client_free(junq_client *client);
  */
 junq_status junq_client_send_onion(
     junq_client *client, const junq_onion_route *route,
-    const uint8_t recipient_kem_pk[JUNQ_HYBRID_KEM_PUBLIC_SIZE],
-    const uint8_t *message, size_t message_len, uint64_t now_ms,
+    const junq_identity *recipient, const uint8_t *message,
+    size_t message_len, uint64_t now_ms,
     uint8_t out_route_id[JUNQ_ROUTE_ID_SIZE]);
 
 #ifdef __cplusplus

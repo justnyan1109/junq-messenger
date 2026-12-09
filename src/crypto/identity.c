@@ -66,3 +66,75 @@ junq_status junq_identity_verify(
 {
     return junq_hybrid_verify(sign_pk, msg, msg_len, sig);
 }
+
+const uint8_t *junq_identity_kem_pk_for(const junq_identity *identity,
+                                        junq_kem_alg alg, size_t *out_len)
+{
+    if (identity == NULL || out_len == NULL || !junq_identity_is_complete(identity)) {
+        return NULL;
+    }
+    switch (alg) {
+    case JUNQ_KEM_X25519:
+        *out_len = JUNQ_KEY_SIZE;
+        return identity->kem_pk;
+    case JUNQ_KEM_X25519_MLKEM768:
+        *out_len = identity->kem_pk_len;
+        return identity->kem_pk;
+    default:
+        return NULL;
+    }
+}
+
+const uint8_t *junq_identity_kem_sk_for(const junq_identity *identity,
+                                        junq_kem_alg alg, size_t *out_len)
+{
+    if (identity == NULL || out_len == NULL || !junq_identity_is_complete(identity)) {
+        return NULL;
+    }
+    switch (alg) {
+    case JUNQ_KEM_X25519:
+        *out_len = JUNQ_KEY_SIZE;
+        return identity->kem_sk;
+    case JUNQ_KEM_X25519_MLKEM768:
+        *out_len = identity->kem_sk_len;
+        return identity->kem_sk;
+    default:
+        return NULL;
+    }
+}
+
+const uint8_t *junq_identity_sign_pk_for(const junq_identity *identity,
+                                         junq_sig_alg alg, size_t *out_len)
+{
+    if (identity == NULL || out_len == NULL || !junq_identity_is_complete(identity)) {
+        return NULL;
+    }
+    switch (alg) {
+    case JUNQ_SIG_ED25519:
+        *out_len = JUNQ_KEY_SIZE;
+        return identity->sign_pk;
+    case JUNQ_SIG_ED25519_MLDSA65:
+        *out_len = identity->sign_pk_len;
+        return identity->sign_pk;
+    default:
+        return NULL;
+    }
+}
+
+const uint8_t *junq_identity_sign_sk_for(const junq_identity *identity,
+                                         junq_sig_alg alg, size_t *out_len)
+{
+    if (identity == NULL || out_len == NULL || !junq_identity_is_complete(identity)) {
+        return NULL;
+    }
+    switch (alg) {
+    case JUNQ_SIG_ED25519:
+        *out_len = JUNQ_KEY_SIZE;
+        return identity->sign_sk;
+    case JUNQ_SIG_ED25519_MLDSA65:
+        *out_len = identity->sign_sk_len;
+        return identity->sign_sk;
+    default:
+        return NULL;
+    }
+}
