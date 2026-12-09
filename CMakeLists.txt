@@ -5,6 +5,7 @@ project(junq-messenger VERSION 0.1.0 LANGUAGES C)
 option(JUNQ_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(JUNQ_BUILD_TESTS "Build the test suite" ON)
 option(JUNQ_BUILD_TOOLS "Build junq-node, junq-client and junqctl" ON)
+option(JUNQ_WITH_JNET "Build the jnet transport adapter" ON)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -35,6 +36,29 @@ target_include_directories(junq_core
 )
 
 junq_set_warnings(junq_core)
+
+if(JUNQ_WITH_JNET)
+    set(JUNQ_JNET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/jnet")
+    if(NOT EXISTS "${JUNQ_JNET_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR
+            "third_party/jnet is missing. Add the read-only jnet snapshot "
+            "(commit 3d9b01b) or configure with -DJUNQ_WITH_JNET=OFF.")
+    endif()
+
+    set(JNET_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(JNET_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+    set(JNET_BUILD_NETSTACK OFF CACHE BOOL "" FORCE)
+    set(JNET_BUILD_FUZZERS OFF CACHE BOOL "" FORCE)
+    set(JNET_WARNINGS_AS_ERRORS ON CACHE BOOL "" FORCE)
+    set(JNET_USE_CCACHE OFF CACHE BOOL "" FORCE)
+
+    add_subdirectory("${JUNQ_JNET_DIR}" "${CMAKE_BINARY_DIR}/jnet"
+                     EXCLUDE_FROM_ALL)
+
+    target_sources(junq_core PRIVATE src/transport/jnet.c)
+    target_link_libraries(junq_core PRIVATE jnet)
+    target_compile_definitions(junq_core PRIVATE JUNQ_WITH_JNET=1)
+endif()
 
 if(JUNQ_BUILD_TOOLS)
     add_executable(junq-node tools/junq_node.c)
@@ -69,4 +93,11 @@ if(JUNQ_BUILD_TESTS)
         junq_set_warnings(${test_name})
         add_test(NAME ${test_name} COMMAND ${test_name})
     endforeach()
+
+    if(JUNQ_WITH_JNET)
+        add_executable(test_jnet_transport tests/test_jnet_transport.c)
+        target_link_libraries(test_jnet_transport PRIVATE junq_core jnet)
+        junq_set_warnings(test_jnet_transport)
+        add_test(NAME test_jnet_transport COMMAND test_jnet_transport)
+    endif()
 endif()
