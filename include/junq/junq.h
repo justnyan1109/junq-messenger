@@ -4,6 +4,8 @@
 #include "junq/buf.h"
 #include "junq/clock.h"
 #include "junq/config.h"
+#include "junq/crypto.h"
+#include "junq/identity.h"
 #include "junq/map.h"
 #include "junq/node_id.h"
 #include "junq/roles.h"

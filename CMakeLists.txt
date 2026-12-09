@@ -22,6 +22,8 @@ add_library(junq_core STATIC
     src/core/clock.c
     src/core/buf.c
     src/core/config.c
+    src/crypto/junq_crypto.c
+    src/crypto/identity.c
     src/net/node_id.c
     src/net/roles.c
     src/transport/transport.c
@@ -84,6 +86,8 @@ if(JUNQ_BUILD_TESTS)
         tests/test_config.c
         tests/test_roles.c
         tests/test_loopback.c
+        tests/test_crypto.c
+        tests/test_identity.c
     )
 
     foreach(test_source IN LISTS JUNQ_TEST_SOURCES)
