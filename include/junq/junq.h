@@ -10,6 +10,7 @@
 #include "junq/config.h"
 #include "junq/cover.h"
 #include "junq/crypto.h"
+#include "junq/descriptor.h"
 #include "junq/envelope.h"
 #include "junq/identity.h"
 #include "junq/map.h"

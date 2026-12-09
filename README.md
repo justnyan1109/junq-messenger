@@ -66,6 +66,8 @@ jnet даёт:
 - stateful circuit: setup через 3 relay, один Argon2id, затем data/cover
   по `circuit_id` без per-cell KEM/PoW; cover на circuit неотличим от DATA
   на relay; есть `CIRCUIT_READY` ACK, close и signed hop admission;
+- service descriptors: self-signed node/roles/sign/kem, direct gossip по
+  control-каналу, кэш и descriptor-based admission;
 - cover/data наблюдения смешиваются в entropy pool seed-генератора через
   секретное сэмплирование (по умолчанию ~1/8), control — полностью;
 - 17 тестов, `ctest` зелёный; A—B—C на jnet loopback TCP.
@@ -159,9 +161,10 @@ ctest --test-dir build --output-on-failure
   этого недостатка не имеет.
 - Circuit setup ACK есть, но автоматического retry нет; при отсутствии
   ready нужно открыть circuit заново.
-- Signed hop admission использует статический predecessor trust: каждый
-  relay надо явно сконфигурировать с node id/sign pk предыдущего hop;
-  descriptor gossip пока нет.
+- Signed hop admission использует service descriptors; gossip пока
+  direct-source, без транзитивного распространения и trust-policy.
+- Роли в descriptor self-asserted; Sybil/allow-list пока не решены.
+- Static `trusted_entry` остаётся fallback-конфигом.
 - Circuit живёт 60 s; close есть, rekey — только через новый circuit.
 - ACK идёт напрямую финальный relay → клиент, не через onion.
 - При `cover_enabled` batching держит `batch_max <= batch_min`, чтобы за

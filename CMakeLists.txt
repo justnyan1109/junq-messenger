@@ -36,6 +36,7 @@ add_library(junq_core STATIC
     src/circuit/circuit_wire.c
     src/cover/cover.c
     src/net/node_id.c
+    src/net/descriptor.c
     src/net/roles.c
     src/transport/transport.c
     src/transport/loopback.c
@@ -97,6 +98,7 @@ if(JUNQ_BUILD_TESTS)
         tests/test_config.c
         tests/test_policy.c
         tests/test_roles.c
+        tests/test_descriptor.c
         tests/test_loopback.c
         tests/test_crypto.c
         tests/test_identity.c

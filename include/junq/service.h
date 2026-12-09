@@ -6,6 +6,7 @@
 
 #include "junq/beacon.h"
 #include "junq/clock.h"
+#include "junq/descriptor.h"
 #include "junq/identity.h"
 #include "junq/replay.h"
 #include "junq/roles.h"
@@ -32,6 +33,7 @@ typedef struct junq_service_stats {
     uint64_t circuit_cells;
     uint64_t circuit_closes;
     uint64_t circuit_drops;
+    uint64_t descriptors;
 } junq_service_stats;
 
 /*
@@ -93,6 +95,16 @@ junq_status junq_service_on_cell(junq_service *service,
                                  uint64_t now_ms);
 
 const junq_service_stats *junq_service_stats_get(const junq_service *service);
+
+/* Publishes this service's signed descriptor to dst on the control channel. */
+junq_status junq_service_publish_descriptor(junq_service *service,
+                                            const junq_node_id *dst,
+                                            uint64_t now_ms);
+
+/* Returns a cached, verified descriptor (direct-source gossip in v0). */
+junq_status junq_service_descriptor_get(
+    const junq_service *service, const junq_node_id *node_id,
+    uint64_t now_ms, junq_service_descriptor *out);
 
 #ifdef __cplusplus
 }

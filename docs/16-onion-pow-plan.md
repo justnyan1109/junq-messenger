@@ -550,8 +550,11 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 - setup ACK: финальный relay отправляет `CIRCUIT_READY` напрямую клиенту;
   service callback `on_circuit_ready` ставит `circuit.ready=1`.
 - signed hop admission: каждый relay после проверки setup подписывает
-  admission следующему hop; следующий relay проверяет его pinned
-  predecessor key. Прямой setup в поздний relay отклоняется.
+  admission следующему hop; следующий relay проверяет его по descriptor
+  predecessor'а (или по static pinned key, если descriptor ещё нет).
+- service descriptors: self-signed `node_id + roles + sign/kem pk`,
+  публикация по control-каналу и кэш на relay; descriptor принимается
+  только если `src == node_id`.
 - `junq_circuit_close` шлёт close-ячейку, relay снимают state hop by hop.
 - cover/data/control наблюдения смешиваются в entropy pool beacon'а;
   cover/data — через секретное сэмплирование (`entropy_sample_bits`,
@@ -562,9 +565,11 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 
 - setup ACK есть, но автоматического retry нет: при отсутствии ready нужно
   вызвать `junq_circuit_open` заново;
-- signed admission использует **статический predecessor trust**: каждый
-  relay должен быть сконфигурирован с node id и sign pk предыдущего hop.
-  Descriptor gossip/автоматическое discovery ещё нет;
+- descriptor gossip пока **direct-source**: узел публикует descriptor
+  напрямую соседям; транзитивного gossip и trust-policy нет. Роли в
+  descriptor self-asserted; Sybil/allow-list — открытый вопрос;
+- static `trusted_entry` остаётся как fallback, но в e2e используется
+  descriptor-based admission;
 - ACK идёт напрямую финальный relay → клиент, не через onion;
 - circuit живёт 60 s; close есть, rekey — через новый circuit;
 - circuit cover неотличим от DATA на relay, но глобальный наблюдатель всё
@@ -572,7 +577,7 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 
 Дальше:
 
-1. Service descriptors + gossip, чтобы predecessor trust не был статическим.
+1. Транзитивный descriptor gossip + trust/allow-list политика.
 2. Onion-native ACK и rekey/ротация circuit.
 3. Более сильная неотличимость объёма/тайминга и sender/recipient
    metadata.

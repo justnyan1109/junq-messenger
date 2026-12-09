@@ -185,6 +185,7 @@ int main(void)
     uint8_t envelope[JUNQ_ENVELOPE_MAX_SIZE];
     size_t envelope_len = 0u;
     junq_policy policy;
+    junq_service_descriptor descriptor;
     junq_cell cell;
     junq_route_ticket bad_ticket;
     junq_route_ticket good_ticket;
@@ -262,21 +263,6 @@ int main(void)
         if (i == IDX_R3) {
             service_config.on_envelope = on_recipient;
             service_config.ctx = &recipient_ctx;
-            service_config.trusted_entry.enabled = 1;
-            service_config.trusted_entry.node_id = ids[IDX_R2];
-            memcpy(service_config.trusted_entry.sign_pk,
-                   identities[IDX_R2].sign_pk,
-                   JUNQ_HYBRID_SIGN_PUBLIC_SIZE);
-            service_config.trusted_entry.sign_pk_len =
-                JUNQ_HYBRID_SIGN_PUBLIC_SIZE;
-        } else if (i == IDX_R2) {
-            service_config.trusted_entry.enabled = 1;
-            service_config.trusted_entry.node_id = ids[IDX_R1];
-            memcpy(service_config.trusted_entry.sign_pk,
-                   identities[IDX_R1].sign_pk,
-                   JUNQ_HYBRID_SIGN_PUBLIC_SIZE);
-            service_config.trusted_entry.sign_pk_len =
-                JUNQ_HYBRID_SIGN_PUBLIC_SIZE;
         } else if (i == IDX_A) {
             service_config.on_circuit_ready = on_circuit_ready;
             service_config.ctx = &circuit_ready;
@@ -349,6 +335,31 @@ int main(void)
     }
 
     junq_policy_default(&policy);
+    JUNQ_TEST_CHECK_EQ(junq_service_publish_descriptor(
+                           services[IDX_R1], &ids[IDX_R2], 2000u),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_service_publish_descriptor(
+                           services[IDX_R2], &ids[IDX_R1], 2000u),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_service_publish_descriptor(
+                           services[IDX_R2], &ids[IDX_R3], 2000u),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_service_publish_descriptor(
+                           services[IDX_R3], &ids[IDX_R2], 2000u),
+                       JUNQ_OK);
+    pump_rounds(&seed, 2000u, 8u);
+    JUNQ_TEST_CHECK_EQ(junq_service_descriptor_get(
+                           services[IDX_R2], &ids[IDX_R1], 2000u,
+                           &descriptor),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(descriptor.roles, JUNQ_ROLE_RELAY);
+    JUNQ_TEST_CHECK(memcmp(descriptor.sign_pk, identities[IDX_R1].sign_pk,
+                           JUNQ_HYBRID_SIGN_PUBLIC_SIZE) == 0);
+    JUNQ_TEST_CHECK_EQ(junq_service_descriptor_get(
+                           services[IDX_R3], &ids[IDX_R2], 2000u,
+                           &descriptor),
+                       JUNQ_OK);
+
     make_route(&route, ids, identities, &policy);
     make_route(&compact_route, ids, identities, &compact_policy);
     junq_manual_clock_set(&manual, 2500u);
@@ -629,13 +640,13 @@ int main(void)
             JUNQ_TEST_CHECK(r3 != NULL && r3->circuit_closes >= 1u);
         }
 
-        /* Direct setup into R2 must fail: R2 trusts only R1 admission. */
+        /*
+         * Direct setup to R2 is treated as a new (paid) entry, but the
+         * client expects R3 as the final hop, so no valid READY arrives.
+         */
         {
             junq_onion_route bypass_route;
             junq_circuit bypass;
-            const junq_service_stats *r2 =
-                junq_service_stats_get(services[IDX_R2]);
-            uint64_t drops_before = (r2 != NULL) ? r2->circuit_drops : 0u;
 
             memset(&bypass_route, 0, sizeof(bypass_route));
             bypass_route.hop_count = 3u;
@@ -657,8 +668,6 @@ int main(void)
                                JUNQ_OK);
             pump_rounds(&seed, 3200u, 50u);
             JUNQ_TEST_CHECK_EQ(junq_circuit_is_ready(&bypass), 0);
-            JUNQ_TEST_CHECK(r2 != NULL &&
-                            r2->circuit_drops > drops_before);
         }
     }
 
