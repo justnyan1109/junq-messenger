@@ -25,6 +25,9 @@ add_library(junq_core STATIC
     src/crypto/junq_crypto.c
     src/crypto/identity.c
     src/onion/envelope.c
+    src/onion/cell.c
+    src/onion/replay.c
+    src/onion/onion.c
     src/net/node_id.c
     src/net/roles.c
     src/transport/transport.c
@@ -90,6 +93,9 @@ if(JUNQ_BUILD_TESTS)
         tests/test_crypto.c
         tests/test_identity.c
         tests/test_envelope.c
+        tests/test_cell.c
+        tests/test_replay.c
+        tests/test_onion.c
     )
 
     foreach(test_source IN LISTS JUNQ_TEST_SOURCES)

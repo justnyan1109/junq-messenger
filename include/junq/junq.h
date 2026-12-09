@@ -2,6 +2,7 @@
 #define JUNQ_JUNQ_H
 
 #include "junq/buf.h"
+#include "junq/cell.h"
 #include "junq/clock.h"
 #include "junq/config.h"
 #include "junq/crypto.h"
@@ -9,6 +10,8 @@
 #include "junq/identity.h"
 #include "junq/map.h"
 #include "junq/node_id.h"
+#include "junq/onion.h"
+#include "junq/replay.h"
 #include "junq/roles.h"
 #include "junq/status.h"
 #include "junq/transport.h"

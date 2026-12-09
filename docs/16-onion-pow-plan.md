@@ -26,10 +26,13 @@
   rate limit.
 - Seed-генератор без консенсуса: потеря сообщений commit/reveal даёт
   другой seed или fallback. Это учебный, а не BFT-протокол.
-- E2E: X25519 + HKDF-SHA256 + ChaCha20-Poly1305; подпись Ed25519.
-  PQ-гибрид для onion/envelope — позже.
-- Нет double ratchet: компрометация статического X25519-ключа получателя
-  раскрывает старые сообщения.
+- E2E: hybrid PQ — X25519+ML-KEM-768 → HKDF-SHA256 →
+  ChaCha20-Poly1305; подпись Ed25519+ML-DSA-65. Это основной профиль v0,
+  не «позже».
+- Нет double ratchet: компрометация статического hybrid KEM-ключа
+  получателя раскрывает старые сообщения.
+- Ячейка 16 KiB, а не 4 KiB: hybrid KEM ciphertext (1120 B) и hybrid
+  envelope (6671 B) не помещаются в 4 KiB.
 
 ## 3. Argon2id: расчёт сложности
 
@@ -163,7 +166,8 @@ seed_e   = SHA256("junq-beacon-seed-v1" || epoch_be64 ||
 
 ## 5. Cell v0
 
-Фиксированный размер `4096` байт. Заголовок читается текущим hop:
+Фиксированный размер `16384` байта (16 KiB). Заголовок читается текущим
+hop:
 
 ```text
 offset size field
@@ -174,22 +178,22 @@ offset size field
 8      16   cell_id
 24     1    ttl
 25     2    cipher_len (BE, включает AEAD tag)
-27     32   eph_pub (X25519)
-59     1    reserved = 0
-60     ...  ciphertext || tag
-...         random padding до 4096
+27     1120 kem_ct (X25519+ML-KEM-768 ciphertext)
+1147   1    reserved = 0
+1148   ...  ciphertext || tag
+...         random padding до 16384
 ```
 
-- `JUNQ_CELL_SIZE = 4096`
-- `JUNQ_CELL_HEADER_SIZE = 60`
+- `JUNQ_CELL_SIZE = 16384`
+- `JUNQ_CELL_HEADER_SIZE = 1148`
 - `JUNQ_CELL_TAG_SIZE = 16`
-- `JUNQ_CELL_MAX_CIPHER = 4020`
-- AEAD: ChaCha20-Poly1305; AAD = 60-байтовый заголовок;
-- ключ: X25519(eph_sk, hop_onion_pk) → HKDF-SHA256;
+- `JUNQ_CELL_MAX_CIPHER = 15220`
+- AEAD: ChaCha20-Poly1305; AAD = 1148-байтовый заголовок;
+- ключ: hybrid KEM shared secret → HKDF-SHA256;
 - nonce: первые 12 байт
-  `SHA256("junq-onion-nonce-v1" || cell_id || eph_pub)`;
+  `SHA256("junq-onion-nonce-v1" || cell_id || kem_ct)`;
 - `cell_id` уникален для каждого hop, не для всего маршрута;
-- wire-размер всегда 4096, padding случайный;
+- wire-размер всегда 16384, padding случайный;
 - `cipher_len` убывает с глубиной — это видимое ограничение v0.
 
 ### 5.1. Слой
@@ -201,11 +205,11 @@ next_hop       32
 next_cell_id   16
 next_ttl        1
 layer_flags     1   bit0 = route ticket present
-next_eph_pub   32
+next_kem_ct   1120  hybrid KEM ciphertext для следующего hop
 inner_len       2   BE
 route_ticket   64   только у входного слоя:
-                     route_id[16], epoch[8], params_id[1],
-                     reserved[7], ticket[32]
+                     route_id[16], epoch[8],
+                     params_id[1], reserved[7], ticket[32]
 inner          inner_len
 padding        случайные байты до cipher_len - 16
 ```
@@ -231,22 +235,25 @@ padding        случайные байты до cipher_len - 16
 version          1
 type             1   DATA=1, RECEIPT=2, COVER=3, CONTROL=4
 flags            2
-sender_user     32   Ed25519 public key
-recipient_user  32   X25519 public key
+sender_user     32   SHA256(Ed25519 pk || ML-DSA pk)
+recipient_user  32   SHA256(X25519 pk || ML-KEM pk)
 message_id      16
 created_at_ms    8
 expires_at_ms    8
-eph_pub         32   X25519 ephemeral
+kem_ct        1120   X25519+ML-KEM-768 ciphertext
 nonce           12
 payload_len      2   ciphertext length, includes tag
-payload          payload_len
-signature       64   Ed25519 over all preceding bytes
+payload       2064
+signature     3373   Ed25519 sig || ML-DSA-65 sig
 ```
 
-- E2E: `X25519(eph_sk, recipient_user)` → HKDF-SHA256 → ChaCha20-Poly1305.
-- AAD = envelope header before payload.
-- `sender_user` — Ed25519 public key; подпись проверяется им.
-- `recipient_user` — X25519 public key получателя.
+Итого `JUNQ_ENVELOPE_SIZE = 1234 + 2064 + 3373 = 6671` байт.
+
+- E2E: hybrid KEM shared secret → HKDF-SHA256 → ChaCha20-Poly1305.
+- AAD = envelope header before payload (1234 bytes).
+- `sender_user`/`recipient_user` — 32-байтовые id, полные ключи лежат в
+  contact-файле. `junq_envelope_open` принимает полный sender public key и
+  проверяет, что его хеш совпадает с `sender_user`.
 - Plaintext внутри payload:
 
 ```text
@@ -257,7 +264,7 @@ padding    random до JUNQ_ENVELOPE_PLAINTEXT_SIZE
 
 - `JUNQ_ENVELOPE_PLAINTEXT_SIZE = 2048`; максимум сообщения 2046 байт.
 - Это фиксирует размер plaintext и не выдаёт длину текста.
-- Contact-файл хранит пару `(sender Ed25519 pk, recipient X25519 pk)`.
+- Contact-файл хранит пару `(hybrid signing pk, hybrid KEM pk)`.
 - Human-readable адрес — представление хеша пары, не новый trust-механизм.
 
 ## 7. PoW-поток
