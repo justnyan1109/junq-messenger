@@ -18,6 +18,11 @@ static void junq_client_wr16(uint8_t *out, uint16_t value)
     out[1] = (uint8_t)value;
 }
 
+static junq_status junq_client_build_return_envelope(
+    junq_client *client, const junq_onion_route *route,
+    const uint8_t *payload, size_t payload_len, uint64_t now_ms,
+    junq_cell *out_cell);
+
 typedef struct junq_client_queued {
     junq_node_id first_hop;
     junq_cell cell;
@@ -413,17 +418,15 @@ cleanup:
     return status;
 }
 
-static junq_status junq_client_circuit_build_rekey(
-    junq_client *client, junq_circuit *circuit, size_t hop_idx,
-    uint8_t new_key[JUNQ_KEY_SIZE])
+static junq_status junq_client_send_rekey_cell(
+    junq_client *client, junq_circuit *circuit, size_t hop_idx)
 {
+    const junq_circuit_rekey_state *state = &circuit->rekey;
     junq_kem_alg alg = circuit->policy.onion_kem;
     size_t ct_len = junq_kem_ciphertext_size(alg);
-    uint8_t kem_ct[JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE];
-    uint8_t shared[JUNQ_KEY_SIZE];
-    uint8_t rekey[JUNQ_CIRCUIT_REKEY_MAX_SIZE];
-    size_t rekey_len = 0u;
-    uint8_t cell_id[JUNQ_CELL_ID_SIZE];
+    uint8_t rekey[JUNQ_CIRCUIT_REKEY_MAX_SIZE + 2u + JUNQ_CELL_MAX_SIZE];
+    uint8_t extra[2u + JUNQ_CELL_MAX_SIZE];
+    uint8_t ack_payload[JUNQ_CIRCUIT_REKEY_ACK_PAYLOAD_SIZE];
     uint8_t plaintext[JUNQ_CELL_MAX_CIPHER];
     uint8_t buf1[JUNQ_CELL_MAX_CIPHER];
     uint8_t buf2[JUNQ_CELL_MAX_CIPHER];
@@ -433,39 +436,46 @@ static junq_status junq_client_circuit_build_rekey(
     const uint8_t *inner = NULL;
     size_t inner_len = 0u;
     uint8_t *work = buf1;
+    junq_cell return_cell;
     junq_circuit_cell out_cell;
-    uint64_t base_seq;
+    size_t extra_len = 0u;
+    size_t rekey_len = 0u;
+    size_t offset;
     size_t idx;
     junq_status status;
 
-    if (client == NULL || circuit == NULL || new_key == NULL ||
-        hop_idx >= circuit->policy.hop_count || ct_len == 0u ||
-        circuit->route.hops[hop_idx].kem_pk_len !=
-            junq_kem_public_size(alg)) {
+    if (client == NULL || circuit == NULL ||
+        hop_idx >= state->hops || state->hops == 0u ||
+        state->hops != circuit->policy.hop_count || ct_len == 0u) {
         return JUNQ_ERR_INVALID;
     }
-    status = junq_random(cell_id, sizeof(cell_id));
+    if (hop_idx + 1u == state->hops) {
+        status = junq_circuit_rekey_ack_encode(
+            circuit->circuit_id, state->generation, ack_payload);
+        if (status != JUNQ_OK) {
+            return status;
+        }
+        memset(&return_cell, 0, sizeof(return_cell));
+        status = junq_client_build_return_envelope(
+            client, &circuit->route, ack_payload, sizeof(ack_payload),
+            state->started_ms, &return_cell);
+        if (status != JUNQ_OK) {
+            return status;
+        }
+        junq_client_wr16(extra, (uint16_t)return_cell.len);
+        memcpy(extra + 2u, return_cell.bytes, return_cell.len);
+        extra_len = 2u + return_cell.len;
+    }
+    status = junq_circuit_rekey_encode(
+        alg, (extra_len != 0u) ? JUNQ_CIRCUIT_REKEY_FLAG_ACK : 0u,
+        state->cell_id[hop_idx], state->kem_ct[hop_idx], ct_len,
+        (extra_len != 0u) ? extra : NULL, extra_len, rekey, sizeof(rekey),
+        &rekey_len);
     if (status != JUNQ_OK) {
         return status;
     }
-    status = junq_kem_encaps_alg(alg, circuit->route.hops[hop_idx].kem_pk,
-                                 kem_ct, shared);
-    if (status != JUNQ_OK) {
-        goto cleanup;
-    }
-    status = junq_circuit_derive_data_key(cell_id, kem_ct, ct_len, shared,
-                                          new_key);
-    if (status != JUNQ_OK) {
-        goto cleanup;
-    }
-    status = junq_circuit_rekey_encode(alg, cell_id, kem_ct, ct_len, rekey,
-                                       &rekey_len);
-    if (status != JUNQ_OK) {
-        goto cleanup;
-    }
 
-    base_seq = circuit->next_seq;
-    circuit->next_seq += hop_idx + 1u;
+    offset = hop_idx * (hop_idx + 1u) / 2u;
     inner = rekey;
     inner_len = rekey_len;
     for (idx = hop_idx + 1u; idx-- > 0u;) {
@@ -494,7 +504,7 @@ static junq_status junq_client_circuit_build_rekey(
         header.flags = JUNQ_CIRCUIT_DATA_FLAG_REKEY;
         memcpy(header.circuit_id, circuit->circuit_id,
                JUNQ_CIRCUIT_ID_SIZE);
-        header.seq = base_seq + idx;
+        header.seq = state->seq_base + offset + idx;
         header.ttl = (uint8_t)ttl;
         header.cell_size = circuit->policy.cell_size;
         status = junq_circuit_data_header_encode(
@@ -529,14 +539,11 @@ static junq_status junq_client_circuit_build_rekey(
                                  &circuit->route.hops[0].node_id,
                                  JUNQ_CHANNEL_CIRCUIT, out_cell.bytes,
                                  out_cell.len);
-    if (status != JUNQ_OK) {
-        goto cleanup;
-    }
-    circuit->key_generation++;
 
 cleanup:
-    junq_secure_zero(shared, sizeof(shared));
     junq_secure_zero(rekey, sizeof(rekey));
+    junq_secure_zero(extra, sizeof(extra));
+    junq_secure_zero(ack_payload, sizeof(ack_payload));
     junq_secure_zero(plaintext, sizeof(plaintext));
     junq_secure_zero(buf1, sizeof(buf1));
     junq_secure_zero(buf2, sizeof(buf2));
@@ -547,7 +554,9 @@ cleanup:
 junq_status junq_circuit_rekey(junq_client *client, junq_circuit *circuit,
                                uint64_t now_ms)
 {
-    uint8_t new_keys[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_KEY_SIZE];
+    junq_kem_alg alg;
+    size_t ct_len;
+    uint8_t shared[JUNQ_KEY_SIZE];
     size_t n;
     size_t idx;
     junq_status status = JUNQ_OK;
@@ -556,29 +565,133 @@ junq_status junq_circuit_rekey(junq_client *client, junq_circuit *circuit,
         !circuit->ready || now_ms > circuit->expires_ms) {
         return JUNQ_ERR_INVALID;
     }
+    if (circuit->rekey.pending) {
+        return JUNQ_ERR_STATE;
+    }
     n = circuit->policy.hop_count;
     if (n == 0u || n > JUNQ_CIRCUIT_MAX_HOPS ||
         n != circuit->route.hop_count) {
         return JUNQ_ERR_INVALID;
     }
-    memset(new_keys, 0, sizeof(new_keys));
+    alg = circuit->policy.onion_kem;
+    ct_len = junq_kem_ciphertext_size(alg);
+    if (ct_len == 0u) {
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+    memset(&circuit->rekey, 0, sizeof(circuit->rekey));
+    circuit->rekey.hops = (uint8_t)n;
+    circuit->rekey.generation = circuit->key_generation + 1u;
+    circuit->rekey.seq_base = circuit->next_seq;
+    circuit->rekey.started_ms = now_ms;
+    circuit->rekey.deadline_ms = now_ms + JUNQ_CIRCUIT_REKEY_RETRY_MS;
+
+    memset(shared, 0, sizeof(shared));
     for (idx = 0u; idx < n; idx++) {
-        status = junq_client_circuit_build_rekey(
-            client, circuit, idx, new_keys[idx]);
+        if (circuit->route.hops[idx].kem_pk_len !=
+            junq_kem_public_size(alg)) {
+            status = JUNQ_ERR_INVALID;
+            goto fail;
+        }
+        status = junq_random(circuit->rekey.cell_id[idx],
+                             JUNQ_CELL_ID_SIZE);
         if (status != JUNQ_OK) {
-            goto cleanup;
+            goto fail;
+        }
+        status = junq_kem_encaps_alg(alg,
+                                     circuit->route.hops[idx].kem_pk,
+                                     circuit->rekey.kem_ct[idx], shared);
+        if (status != JUNQ_OK) {
+            goto fail;
+        }
+        status = junq_circuit_derive_data_key(
+            circuit->rekey.cell_id[idx], circuit->rekey.kem_ct[idx], ct_len,
+            shared, circuit->rekey.key[idx]);
+        if (status != JUNQ_OK) {
+            goto fail;
         }
     }
-    memcpy(circuit->data_key, new_keys, n * JUNQ_KEY_SIZE);
+    circuit->rekey.pending = 1;
+    circuit->next_seq += (uint64_t)n * (uint64_t)(n + 1u) / 2u;
+    for (idx = 0u; idx < n; idx++) {
+        status = junq_client_send_rekey_cell(client, circuit, idx);
+        if (status != JUNQ_OK) {
+            goto fail;
+        }
+    }
+    junq_secure_zero(shared, sizeof(shared));
+    return JUNQ_OK;
 
-cleanup:
-    junq_secure_zero(new_keys, sizeof(new_keys));
+fail:
+    junq_secure_zero(shared, sizeof(shared));
+    junq_secure_zero(&circuit->rekey, sizeof(circuit->rekey));
     return status;
 }
 
-static junq_status junq_client_build_return_ack(
+junq_status junq_circuit_tick(junq_client *client, junq_circuit *circuit,
+                              uint64_t now_ms)
+{
+    size_t idx;
+    junq_status status;
+
+    if (client == NULL || circuit == NULL || !circuit->active ||
+        !circuit->ready || now_ms > circuit->expires_ms) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (circuit->rekey.pending) {
+        if (now_ms < circuit->rekey.deadline_ms) {
+            return JUNQ_OK;
+        }
+        if (circuit->rekey.retries >= JUNQ_CIRCUIT_REKEY_MAX_RETRIES) {
+            junq_secure_zero(&circuit->rekey, sizeof(circuit->rekey));
+            circuit->next_rekey_ms =
+                now_ms + JUNQ_CIRCUIT_REKEY_INTERVAL_MS;
+            return JUNQ_ERR_TIMEOUT;
+        }
+        circuit->rekey.retries++;
+        circuit->rekey.deadline_ms = now_ms + JUNQ_CIRCUIT_REKEY_RETRY_MS;
+        for (idx = 0u; idx < circuit->rekey.hops; idx++) {
+            status = junq_client_send_rekey_cell(client, circuit, idx);
+            if (status != JUNQ_OK) {
+                return status;
+            }
+        }
+        return JUNQ_OK;
+    }
+    if (now_ms >= circuit->next_rekey_ms) {
+        return junq_circuit_rekey(client, circuit, now_ms);
+    }
+    return JUNQ_OK;
+}
+
+junq_status junq_circuit_on_rekey_ack(junq_circuit *circuit,
+                                      const uint8_t *payload,
+                                      size_t payload_len, uint64_t now_ms)
+{
+    uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE];
+    uint64_t generation = 0u;
+    size_t n;
+
+    if (circuit == NULL || payload == NULL || !circuit->rekey.pending ||
+        junq_circuit_rekey_ack_decode(payload, payload_len, circuit_id,
+                                      &generation) != JUNQ_OK ||
+        memcmp(circuit_id, circuit->circuit_id, JUNQ_CIRCUIT_ID_SIZE) != 0u ||
+        generation != circuit->rekey.generation) {
+        return JUNQ_ERR_INVALID;
+    }
+    n = circuit->rekey.hops;
+    if (n == 0u || n > JUNQ_CIRCUIT_MAX_HOPS) {
+        return JUNQ_ERR_INVALID;
+    }
+    memcpy(circuit->data_key, circuit->rekey.key, n * JUNQ_KEY_SIZE);
+    circuit->key_generation = (uint32_t)generation;
+    junq_secure_zero(&circuit->rekey, sizeof(circuit->rekey));
+    circuit->next_rekey_ms = now_ms + JUNQ_CIRCUIT_REKEY_INTERVAL_MS;
+    return JUNQ_OK;
+}
+
+static junq_status junq_client_build_return_envelope(
     junq_client *client, const junq_onion_route *route,
-    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t now_ms,
+    const uint8_t *payload, size_t payload_len, uint64_t now_ms,
     junq_cell *out_cell)
 {
     junq_policy return_policy;
@@ -591,7 +704,8 @@ static junq_status junq_client_build_return_ack(
     size_t i;
     junq_status status;
 
-    if (n == 0u || n > JUNQ_CIRCUIT_MAX_HOPS) {
+    if (client == NULL || route == NULL || payload == NULL ||
+        out_cell == NULL || n == 0u || n > JUNQ_CIRCUIT_MAX_HOPS) {
         return JUNQ_ERR_INVALID;
     }
     local_id = junq_transport_local_id(client->transport);
@@ -623,13 +737,23 @@ static junq_status junq_client_build_return_ack(
 
     status = junq_envelope_seal(
         identity, identity, &return_policy, JUNQ_ENVELOPE_CONTROL, 0u,
-        circuit_id, JUNQ_CIRCUIT_ID_SIZE, now_ms, 0u, NULL, envelope,
-        sizeof(envelope), &envelope_len);
+        payload, payload_len, now_ms, 0u, NULL, envelope, sizeof(envelope),
+        &envelope_len);
     if (status != JUNQ_OK) {
         return status;
     }
     return junq_onion_build(&return_route, &return_policy, envelope,
                             envelope_len, NULL, out_cell);
+}
+
+static junq_status junq_client_build_return_ack(
+    junq_client *client, const junq_onion_route *route,
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t now_ms,
+    junq_cell *out_cell)
+{
+    return junq_client_build_return_envelope(client, route, circuit_id,
+                                             JUNQ_CIRCUIT_ID_SIZE, now_ms,
+                                             out_cell);
 }
 
 junq_status junq_circuit_open(junq_client *client,
@@ -699,6 +823,8 @@ junq_status junq_circuit_open(junq_client *client,
     out_circuit->policy = client->policy;
     out_circuit->expires_ms = now_ms + JUNQ_CIRCUIT_DEFAULT_TTL_MS;
     out_circuit->next_seq = 0u;
+    out_circuit->next_rekey_ms =
+        now_ms + JUNQ_CIRCUIT_REKEY_INTERVAL_MS;
 
     memset(&ticket, 0, sizeof(ticket));
     memcpy(ticket.route_id, out_circuit->circuit_id, JUNQ_CIRCUIT_ID_SIZE);

@@ -525,15 +525,21 @@ junq_status junq_circuit_data_nonce(
 }
 
 junq_status junq_circuit_rekey_encode(
-    junq_kem_alg alg, const uint8_t cell_id[JUNQ_CELL_ID_SIZE],
-    const uint8_t *kem_ct, size_t kem_ct_len,
-    uint8_t out[JUNQ_CIRCUIT_REKEY_MAX_SIZE], size_t *out_len)
+    junq_kem_alg alg, uint8_t flags, const uint8_t cell_id[JUNQ_CELL_ID_SIZE],
+    const uint8_t *kem_ct, size_t kem_ct_len, const uint8_t *extra,
+    size_t extra_len, uint8_t *out, size_t out_cap, size_t *out_len)
 {
     size_t ct_len = junq_kem_ciphertext_size(alg);
+    size_t total;
 
     if (cell_id == NULL || kem_ct == NULL || out == NULL ||
-        out_len == NULL || ct_len == 0u || kem_ct_len != ct_len) {
+        out_len == NULL || ct_len == 0u || kem_ct_len != ct_len ||
+        (extra_len != 0u && extra == NULL)) {
         return JUNQ_ERR_INVALID;
+    }
+    total = JUNQ_CIRCUIT_REKEY_COMMON + ct_len + extra_len;
+    if (total > out_cap) {
+        return JUNQ_ERR_LIMIT;
     }
     memset(out, 0, JUNQ_CIRCUIT_REKEY_COMMON);
     out[0] = 'J';
@@ -542,30 +548,30 @@ junq_status junq_circuit_rekey_encode(
     out[3] = '1';
     out[JUNQ_CIRCUIT_REKEY_OFF_VERSION] = JUNQ_CIRCUIT_VERSION;
     out[JUNQ_CIRCUIT_REKEY_OFF_ALG] = (uint8_t)alg;
+    out[JUNQ_CIRCUIT_REKEY_OFF_RESERVED] = flags;
     memcpy(out + JUNQ_CIRCUIT_REKEY_OFF_CELL_ID, cell_id,
            JUNQ_CELL_ID_SIZE);
     junq_circuit_wr16(out + JUNQ_CIRCUIT_REKEY_OFF_KEM_CT_LEN,
                       (uint16_t)ct_len);
     memcpy(out + JUNQ_CIRCUIT_REKEY_OFF_KEM_CT, kem_ct, ct_len);
-    *out_len = JUNQ_CIRCUIT_REKEY_COMMON + ct_len;
+    if (extra_len != 0u) {
+        memcpy(out + JUNQ_CIRCUIT_REKEY_COMMON + ct_len, extra, extra_len);
+    }
+    *out_len = total;
     return JUNQ_OK;
 }
 
 junq_status junq_circuit_rekey_parse(
-    const uint8_t *data, size_t len, junq_kem_alg *alg,
-    uint8_t cell_id[JUNQ_CELL_ID_SIZE], const uint8_t **kem_ct,
-    size_t *kem_ct_len)
+    const uint8_t *data, size_t len, junq_circuit_rekey_info *info)
 {
     junq_kem_alg parsed_alg;
     size_t ct_len;
     uint16_t wire_ct_len;
 
-    if (data == NULL || alg == NULL || cell_id == NULL || kem_ct == NULL ||
-        kem_ct_len == NULL || len < JUNQ_CIRCUIT_REKEY_COMMON ||
+    if (data == NULL || info == NULL || len < JUNQ_CIRCUIT_REKEY_COMMON ||
         data[0] != 'J' || data[1] != 'R' || data[2] != 'K' ||
         data[3] != '1' ||
         data[JUNQ_CIRCUIT_REKEY_OFF_VERSION] != JUNQ_CIRCUIT_VERSION ||
-        data[JUNQ_CIRCUIT_REKEY_OFF_RESERVED] != 0u ||
         data[JUNQ_CIRCUIT_REKEY_OFF_RESERVED + 1u] != 0u) {
         return JUNQ_ERR_INVALID;
     }
@@ -574,13 +580,42 @@ junq_status junq_circuit_rekey_parse(
     wire_ct_len = junq_circuit_rd16(
         data + JUNQ_CIRCUIT_REKEY_OFF_KEM_CT_LEN);
     if (ct_len == 0u || wire_ct_len != ct_len ||
-        len != JUNQ_CIRCUIT_REKEY_COMMON + ct_len) {
+        len < JUNQ_CIRCUIT_REKEY_COMMON + ct_len) {
         return JUNQ_ERR_INVALID;
     }
-    *alg = parsed_alg;
-    memcpy(cell_id, data + JUNQ_CIRCUIT_REKEY_OFF_CELL_ID,
+    memset(info, 0, sizeof(*info));
+    info->alg = parsed_alg;
+    info->flags = data[JUNQ_CIRCUIT_REKEY_OFF_RESERVED];
+    memcpy(info->cell_id, data + JUNQ_CIRCUIT_REKEY_OFF_CELL_ID,
            JUNQ_CELL_ID_SIZE);
-    *kem_ct = data + JUNQ_CIRCUIT_REKEY_OFF_KEM_CT;
-    *kem_ct_len = ct_len;
+    info->kem_ct = data + JUNQ_CIRCUIT_REKEY_OFF_KEM_CT;
+    info->kem_ct_len = ct_len;
+    info->extra = data + JUNQ_CIRCUIT_REKEY_COMMON + ct_len;
+    info->extra_len = len - (JUNQ_CIRCUIT_REKEY_COMMON + ct_len);
+    return JUNQ_OK;
+}
+
+junq_status junq_circuit_rekey_ack_encode(
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t generation,
+    uint8_t out[JUNQ_CIRCUIT_REKEY_ACK_PAYLOAD_SIZE])
+{
+    if (circuit_id == NULL || out == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    memcpy(out, circuit_id, JUNQ_CIRCUIT_ID_SIZE);
+    junq_circuit_wr64(out + JUNQ_CIRCUIT_ID_SIZE, generation);
+    return JUNQ_OK;
+}
+
+junq_status junq_circuit_rekey_ack_decode(
+    const uint8_t *data, size_t len,
+    uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t *generation)
+{
+    if (data == NULL || circuit_id == NULL || generation == NULL ||
+        len != JUNQ_CIRCUIT_REKEY_ACK_PAYLOAD_SIZE) {
+        return JUNQ_ERR_INVALID;
+    }
+    memcpy(circuit_id, data, JUNQ_CIRCUIT_ID_SIZE);
+    *generation = junq_circuit_rd64(data + JUNQ_CIRCUIT_ID_SIZE);
     return JUNQ_OK;
 }

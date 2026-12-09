@@ -33,6 +33,7 @@ typedef struct circuit_ready_ctx {
     int ready;
     int direct_ready;
     int onion_ready;
+    unsigned rekey_acks;
 } circuit_ready_ctx;
 
 static void on_circuit_ready(void *ctx, const junq_node_id *src,
@@ -58,7 +59,7 @@ static void on_ack_envelope(void *ctx, const junq_node_id *prev_hop,
 {
     circuit_ready_ctx *ready = (circuit_ready_ctx *)ctx;
     junq_envelope_info info;
-    uint8_t payload[JUNQ_CIRCUIT_ID_SIZE];
+    uint8_t payload[JUNQ_CIRCUIT_REKEY_ACK_SIZE];
     size_t payload_len = 0u;
 
     (void)prev_hop;
@@ -71,15 +72,22 @@ static void on_ack_envelope(void *ctx, const junq_node_id *prev_hop,
                            &info) != JUNQ_OK) {
         return;
     }
-    if (info.type != JUNQ_ENVELOPE_CONTROL ||
-        payload_len != JUNQ_CIRCUIT_ID_SIZE ||
-        memcmp(payload, ready->circuit->circuit_id,
-               JUNQ_CIRCUIT_ID_SIZE) != 0) {
+    if (info.type != JUNQ_ENVELOPE_CONTROL) {
         return;
     }
-    ready->circuit->ready = 1;
-    ready->ready = 1;
-    ready->onion_ready = 1;
+    if (payload_len == JUNQ_CIRCUIT_ID_SIZE &&
+        memcmp(payload, ready->circuit->circuit_id,
+               JUNQ_CIRCUIT_ID_SIZE) == 0) {
+        ready->circuit->ready = 1;
+        ready->ready = 1;
+        ready->onion_ready = 1;
+        return;
+    }
+    if (payload_len == JUNQ_CIRCUIT_REKEY_ACK_SIZE &&
+        junq_circuit_on_rekey_ack(ready->circuit, payload, payload_len,
+                                  now_ms) == JUNQ_OK) {
+        ready->rekey_acks++;
+    }
 }
 
 typedef struct recipient_ctx_t {
@@ -698,7 +706,7 @@ int main(void)
             JUNQ_TEST_CHECK(r3 != NULL && r3->circuit_cells >= 1u);
         }
 
-        /* Rotate all hop keys, then keep using the same circuit. */
+        /* Rotate all hop keys; the ACK switches the client and keeps data. */
         {
             const junq_service_stats *r1 =
                 junq_service_stats_get(services[IDX_R1]);
@@ -707,8 +715,12 @@ int main(void)
 
             JUNQ_TEST_CHECK_EQ(junq_circuit_rekey(client, &circuit, 3400u),
                                JUNQ_OK);
-            JUNQ_TEST_CHECK_EQ(circuit.key_generation, 3u);
+            JUNQ_TEST_CHECK_EQ(circuit.key_generation, 0u);
+            JUNQ_TEST_CHECK_EQ(circuit.rekey.pending, 1);
             pump_rounds(&seed, 3400u, 50u);
+            JUNQ_TEST_CHECK_EQ(circuit.rekey.pending, 0);
+            JUNQ_TEST_CHECK_EQ(circuit.key_generation, 1u);
+            JUNQ_TEST_CHECK_EQ(circuit_ready.rekey_acks, 1u);
             JUNQ_TEST_CHECK(r1 != NULL && r1->circuit_rekeys >= 1u);
             JUNQ_TEST_CHECK(r2 != NULL && r2->circuit_rekeys >= 1u);
             JUNQ_TEST_CHECK(r3 != NULL && r3->circuit_rekeys >= 1u);
@@ -722,13 +734,53 @@ int main(void)
             JUNQ_TEST_CHECK_EQ(recipient_ctx.last_status, JUNQ_OK);
         }
 
-        JUNQ_TEST_CHECK_EQ(junq_circuit_close(client, &circuit, 3500u),
+        /* Retry path: tick before the ACK arrives resends the same cells. */
+        {
+            JUNQ_TEST_CHECK_EQ(junq_circuit_rekey(client, &circuit, 3500u),
+                               JUNQ_OK);
+            JUNQ_TEST_CHECK_EQ(junq_circuit_tick(
+                                   client, &circuit,
+                                   3500u + JUNQ_CIRCUIT_REKEY_RETRY_MS + 1u),
+                               JUNQ_OK);
+            JUNQ_TEST_CHECK_EQ(circuit.rekey.retries, 1u);
+            pump_rounds(&seed, 4501u, 50u);
+            JUNQ_TEST_CHECK_EQ(circuit.rekey.pending, 0);
+            JUNQ_TEST_CHECK_EQ(circuit.key_generation, 2u);
+            JUNQ_TEST_CHECK_EQ(junq_circuit_send(
+                                   client, &circuit, &recipient,
+                                   (const uint8_t *)batch_message,
+                                   sizeof(batch_message) - 1u, 4501u),
+                               JUNQ_OK);
+            pump_until(&seed, 4501u, &recipient_ctx.count, 9u, 200u);
+            JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 9u);
+        }
+
+        /* Timed rotation: tick at next_rekey_ms starts a fresh rekey. */
+        {
+            uint64_t rotate_at = 4501u + JUNQ_CIRCUIT_REKEY_INTERVAL_MS;
+
+            JUNQ_TEST_CHECK_EQ(junq_circuit_tick(client, &circuit, rotate_at),
+                               JUNQ_OK);
+            JUNQ_TEST_CHECK_EQ(circuit.rekey.pending, 1);
+            pump_rounds(&seed, rotate_at, 50u);
+            JUNQ_TEST_CHECK_EQ(circuit.rekey.pending, 0);
+            JUNQ_TEST_CHECK_EQ(circuit.key_generation, 3u);
+            JUNQ_TEST_CHECK_EQ(junq_circuit_send(
+                                   client, &circuit, &recipient,
+                                   (const uint8_t *)batch_message,
+                                   sizeof(batch_message) - 1u, rotate_at),
+                               JUNQ_OK);
+            pump_until(&seed, rotate_at, &recipient_ctx.count, 10u, 200u);
+            JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 10u);
+        }
+
+        JUNQ_TEST_CHECK_EQ(junq_circuit_close(client, &circuit, 34600u),
                            JUNQ_OK);
-        pump_rounds(&seed, 3500u, 50u);
+        pump_rounds(&seed, 34600u, 50u);
         JUNQ_TEST_CHECK_EQ(junq_circuit_send(
                                client, &circuit, &recipient,
                                (const uint8_t *)batch_message,
-                               sizeof(batch_message) - 1u, 3500u),
+                               sizeof(batch_message) - 1u, 34600u),
                            JUNQ_ERR_INVALID);
         {
             const junq_service_stats *r1 =

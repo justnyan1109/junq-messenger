@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "junq/client.h"
+#include "junq/crypto.h"
 #include "junq/identity.h"
 #include "junq/onion.h"
 #include "junq/policy.h"
@@ -17,14 +18,33 @@ extern "C" {
 #define JUNQ_CIRCUIT_MAX_HOPS JUNQ_ONION_MAX_HOPS
 #define JUNQ_CIRCUIT_ID_SIZE 16u
 #define JUNQ_CIRCUIT_DEFAULT_TTL_MS 60000u
+#define JUNQ_CIRCUIT_REKEY_INTERVAL_MS 30000u
+#define JUNQ_CIRCUIT_REKEY_RETRY_MS 1000u
+#define JUNQ_CIRCUIT_REKEY_MAX_RETRIES 2u
+#define JUNQ_CIRCUIT_REKEY_ACK_SIZE (JUNQ_CIRCUIT_ID_SIZE + 8u)
+
+typedef struct junq_circuit_rekey_state {
+    uint8_t cell_id[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_CELL_ID_SIZE];
+    uint8_t kem_ct[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE];
+    uint8_t key[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_KEY_SIZE];
+    uint64_t seq_base;
+    uint64_t started_ms;
+    uint64_t deadline_ms;
+    uint32_t generation;
+    uint8_t retries;
+    uint8_t hops;
+    int pending;
+} junq_circuit_rekey_state;
 
 typedef struct junq_circuit {
     uint8_t circuit_id[16];
     junq_onion_route route;
     junq_policy policy;
     uint8_t data_key[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_KEY_SIZE];
+    junq_circuit_rekey_state rekey;
     uint64_t expires_ms;
     uint64_t next_seq;
+    uint64_t next_rekey_ms;
     uint32_t key_generation;
     int active;
     int ready;
@@ -54,13 +74,30 @@ junq_status junq_circuit_close(junq_client *client, junq_circuit *circuit,
                                uint64_t now_ms);
 
 /*
- * Rotates per-hop data keys. Sends one KEM-based rekey cell per hop over the
- * existing circuit (no extra PoW), then switches the client to the new keys.
- * Relays keep the previous key for a short grace window so in-flight cells
- * still open. There is no rekey ACK/retry in v0.
+ * Starts key rotation. Sends one KEM-based rekey cell per hop over the
+ * existing circuit (no extra PoW) and keeps using the current keys until the
+ * final relay's ACK is applied via junq_circuit_on_rekey_ack. Relays keep the
+ * previous key for a short grace window. There is no automatic retry here;
+ * call junq_circuit_tick for retry and timed rotation.
  */
 junq_status junq_circuit_rekey(junq_client *client, junq_circuit *circuit,
                                uint64_t now_ms);
+
+/*
+ * Drives timed rotation and rekey retry. When no rekey is pending, starts one
+ * once next_rekey_ms is reached. While pending, resends the same cells until
+ * the ACK is applied or the retry budget is exhausted (old keys stay active).
+ */
+junq_status junq_circuit_tick(junq_client *client, junq_circuit *circuit,
+                              uint64_t now_ms);
+
+/*
+ * Applies a rekey ACK payload (circuit_id + generation) received as a control
+ * envelope. Switches to the pending keys when they match the pending rekey.
+ */
+junq_status junq_circuit_on_rekey_ack(junq_circuit *circuit,
+                                      const uint8_t *payload,
+                                      size_t payload_len, uint64_t now_ms);
 
 /* 1 after the final relay's CIRCUIT_READY has been observed. */
 int junq_circuit_is_ready(const junq_circuit *circuit);

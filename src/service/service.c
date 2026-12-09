@@ -909,43 +909,74 @@ static junq_status junq_service_circuit_setup(
 
 static junq_status junq_service_apply_rekey(
     junq_service *service, junq_service_circuit *entry,
-    const uint8_t *payload, size_t payload_len, uint64_t now_ms)
+    const uint8_t *payload, size_t payload_len, uint64_t now_ms,
+    const uint8_t **ack_cell, size_t *ack_len)
 {
-    junq_kem_alg alg;
-    uint8_t cell_id[JUNQ_CELL_ID_SIZE];
-    const uint8_t *kem_ct = NULL;
-    size_t kem_ct_len = 0u;
+    junq_circuit_rekey_info info;
     const uint8_t *kem_sk;
     size_t kem_sk_len = 0u;
     uint8_t shared[JUNQ_KEY_SIZE];
     uint8_t new_key[JUNQ_KEY_SIZE];
     junq_status status;
 
-    status = junq_circuit_rekey_parse(payload, payload_len, &alg, cell_id,
-                                      &kem_ct, &kem_ct_len);
+    if (ack_cell != NULL) {
+        *ack_cell = NULL;
+    }
+    if (ack_len != NULL) {
+        *ack_len = 0u;
+    }
+    status = junq_circuit_rekey_parse(payload, payload_len, &info);
     if (status != JUNQ_OK) {
         return status;
     }
-    if (!junq_service_kem_allowed(service, alg)) {
+    if ((info.flags & ~JUNQ_CIRCUIT_REKEY_FLAG_ACK) != 0u) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (!junq_service_kem_allowed(service, info.alg)) {
         return JUNQ_ERR_UNSUPPORTED;
     }
-    kem_sk = junq_identity_kem_sk_for(&service->identity, alg, &kem_sk_len);
-    if (kem_sk == NULL || kem_sk_len != junq_kem_secret_size(alg)) {
+    kem_sk = junq_identity_kem_sk_for(&service->identity, info.alg,
+                                      &kem_sk_len);
+    if (kem_sk == NULL ||
+        kem_sk_len != junq_kem_secret_size(info.alg)) {
         return JUNQ_ERR_UNSUPPORTED;
     }
-    status = junq_kem_decaps_alg(alg, kem_sk, kem_ct, shared);
+    status = junq_kem_decaps_alg(info.alg, kem_sk, info.kem_ct, shared);
     if (status != JUNQ_OK) {
         return status;
     }
-    status = junq_circuit_derive_data_key(cell_id, kem_ct, kem_ct_len,
-                                          shared, new_key);
+    status = junq_circuit_derive_data_key(info.cell_id, info.kem_ct,
+                                          info.kem_ct_len, shared, new_key);
     junq_secure_zero(shared, sizeof(shared));
     if (status != JUNQ_OK) {
         return status;
     }
-    memcpy(entry->prev_key, entry->key, JUNQ_KEY_SIZE);
-    entry->prev_until_ms = now_ms + JUNQ_SERVICE_CIRCUIT_REKEY_GRACE_MS;
-    memcpy(entry->key, new_key, JUNQ_KEY_SIZE);
+    if ((info.flags & JUNQ_CIRCUIT_REKEY_FLAG_ACK) != 0u) {
+        uint16_t return_len;
+
+        if (info.extra_len < 2u) {
+            junq_secure_zero(new_key, sizeof(new_key));
+            return JUNQ_ERR_INVALID;
+        }
+        return_len = junq_service_rd16(info.extra);
+        if (info.extra_len != 2u + (size_t)return_len ||
+            return_len > JUNQ_CELL_MAX_SIZE) {
+            junq_secure_zero(new_key, sizeof(new_key));
+            return JUNQ_ERR_INVALID;
+        }
+        if (ack_cell != NULL) {
+            *ack_cell = info.extra + 2u;
+        }
+        if (ack_len != NULL) {
+            *ack_len = return_len;
+        }
+    }
+    if (memcmp(entry->key, new_key, JUNQ_KEY_SIZE) != 0) {
+        memcpy(entry->prev_key, entry->key, JUNQ_KEY_SIZE);
+        entry->prev_until_ms =
+            now_ms + JUNQ_SERVICE_CIRCUIT_REKEY_GRACE_MS;
+        memcpy(entry->key, new_key, JUNQ_KEY_SIZE);
+    }
     junq_secure_zero(new_key, sizeof(new_key));
     return JUNQ_OK;
 }
@@ -1019,13 +1050,27 @@ static junq_status junq_service_circuit_data(
     }
     if ((header.flags & JUNQ_CIRCUIT_DATA_FLAG_REKEY) != 0u &&
         junq_node_id_is_zero(&next_hop)) {
+        const uint8_t *ack_cell = NULL;
+        size_t ack_len = 0u;
+
         if (header.ttl != 1u ||
             junq_service_apply_rekey(service, entry,
                                      plaintext + JUNQ_CIRCUIT_DATA_LAYER_COMMON,
-                                     inner_len, now_ms) != JUNQ_OK) {
+                                     inner_len, now_ms, &ack_cell,
+                                     &ack_len) != JUNQ_OK) {
             junq_secure_zero(plaintext, sizeof(plaintext));
             service->stats.circuit_drops++;
             return JUNQ_ERR_INVALID;
+        }
+        if (ack_cell != NULL && ack_len != 0u) {
+            status = junq_transport_send(service->transport, src,
+                                         JUNQ_CHANNEL_CELL, ack_cell,
+                                         ack_len);
+            if (status != JUNQ_OK) {
+                junq_secure_zero(plaintext, sizeof(plaintext));
+                service->stats.circuit_drops++;
+                return status;
+            }
         }
         service->stats.circuit_rekeys++;
         junq_secure_zero(plaintext, sizeof(plaintext));

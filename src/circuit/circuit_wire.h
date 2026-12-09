@@ -28,6 +28,9 @@
 #define JUNQ_CIRCUIT_REKEY_COMMON 26u
 #define JUNQ_CIRCUIT_REKEY_MAX_SIZE \
     (JUNQ_CIRCUIT_REKEY_COMMON + JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE)
+#define JUNQ_CIRCUIT_REKEY_FLAG_ACK 1u
+#define JUNQ_CIRCUIT_REKEY_ACK_PAYLOAD_SIZE \
+    (JUNQ_CIRCUIT_ID_SIZE + 8u)
 
 #define JUNQ_CIRCUIT_SETUP_MAGIC0 'J'
 #define JUNQ_CIRCUIT_SETUP_MAGIC1 'C'
@@ -62,6 +65,16 @@ typedef struct junq_circuit_cell {
     uint8_t bytes[JUNQ_CIRCUIT_MAX_CELL];
     size_t len;
 } junq_circuit_cell;
+
+typedef struct junq_circuit_rekey_info {
+    junq_kem_alg alg;
+    uint8_t flags;
+    uint8_t cell_id[JUNQ_CELL_ID_SIZE];
+    const uint8_t *kem_ct;
+    size_t kem_ct_len;
+    const uint8_t *extra;
+    size_t extra_len;
+} junq_circuit_rekey_info;
 
 size_t junq_circuit_setup_header_size(junq_kem_alg alg);
 size_t junq_circuit_data_header_size(void);
@@ -108,13 +121,18 @@ junq_status junq_circuit_data_nonce(
     uint8_t nonce[JUNQ_NONCE_SIZE]);
 
 junq_status junq_circuit_rekey_encode(
-    junq_kem_alg alg, const uint8_t cell_id[JUNQ_CELL_ID_SIZE],
-    const uint8_t *kem_ct, size_t kem_ct_len,
-    uint8_t out[JUNQ_CIRCUIT_REKEY_MAX_SIZE], size_t *out_len);
+    junq_kem_alg alg, uint8_t flags, const uint8_t cell_id[JUNQ_CELL_ID_SIZE],
+    const uint8_t *kem_ct, size_t kem_ct_len, const uint8_t *extra,
+    size_t extra_len, uint8_t *out, size_t out_cap, size_t *out_len);
 junq_status junq_circuit_rekey_parse(
-    const uint8_t *data, size_t len, junq_kem_alg *alg,
-    uint8_t cell_id[JUNQ_CELL_ID_SIZE], const uint8_t **kem_ct,
-    size_t *kem_ct_len);
+    const uint8_t *data, size_t len, junq_circuit_rekey_info *info);
+
+junq_status junq_circuit_rekey_ack_encode(
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t generation,
+    uint8_t out[JUNQ_CIRCUIT_REKEY_ACK_PAYLOAD_SIZE]);
+junq_status junq_circuit_rekey_ack_decode(
+    const uint8_t *data, size_t len,
+    uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t *generation);
 
 junq_status junq_circuit_ready_encode(
     const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint8_t status,
