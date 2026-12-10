@@ -614,8 +614,10 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
   retry или истечение срока автоматически открывает новый circuit на том
   же route (платит один новый ticket). Неудачные reopen идут с
   экспоненциальным backoff (2 s … 60 s), счётчики —
-  `junq_client_stats.reopens/reopen_failures`; без auto_reopen клиент
-  остаётся на старых ключах до grace-окна;
+  `junq_client_stats.reopens/reopen_failures`; если после reopen не
+  пришёл `CIRCUIT_READY` за `JUNQ_CIRCUIT_READY_TIMEOUT_MS`, это
+  считается неудачей (`ready_timeouts`) и reopen повторяется с backoff;
+  без auto_reopen клиент остаётся на старых ключах до grace-окна;
 - circuit cover неотличим от DATA на relay, но глобальный наблюдатель всё
   ещё видит объём/тайминг.
 
@@ -624,7 +626,7 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 1. Более сильная неотличимость объёма/тайминга и sender/recipient
    metadata.
 2. CI-прогон fuzz-целей и corpus.
-3. Метрики/таймауты ожидания нового `CIRCUIT_READY` после reopen.
+3. Ограничение частоты reopen (token bucket) и метрики по hop'ам.
 
 ## 11. Acceptance
 

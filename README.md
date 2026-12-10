@@ -195,8 +195,9 @@ cmake --build build-fuzz
   переключает ключи после ACK от всех hop. `junq_circuit_tick` делает
   retry, плановую ротацию и (при `junq_circuit_set_auto_reopen(1)`)
   переоткрывает circuit после неудачного rekey/истечения с новым
-  ticket. Неудачные reopen используют backoff 2–60 s; счётчики в
-  `junq_client_stats`.
+  ticket. Неудачные reopen используют backoff 2–60 s, потеря
+  `CIRCUIT_READY` после reopen тоже повторяется с backoff; счётчики в
+  `junq_client_stats` (`reopens`, `reopen_failures`, `ready_timeouts`).
 - При `cover_enabled` batching держит `batch_max <= batch_min`, чтобы за
   tick уходило ровно `batch_min` ячеек без всплесков от real-трафика.
 - Публичный cover-шум смешивается в entropy pool beacon'а, но security

@@ -681,16 +681,47 @@ junq_status junq_circuit_tick(junq_client *client, junq_circuit *circuit,
     size_t idx;
     junq_status status;
 
-    if (client == NULL || circuit == NULL || !circuit->active) {
+    if (client == NULL || circuit == NULL) {
         return JUNQ_ERR_INVALID;
     }
-    if (now_ms > circuit->expires_ms) {
+    if (!circuit->active) {
         return circuit->auto_reopen
                    ? junq_client_circuit_reopen(client, circuit, now_ms)
                    : JUNQ_ERR_INVALID;
     }
     if (!circuit->ready) {
-        return JUNQ_ERR_INVALID;
+        if (!circuit->auto_reopen) {
+            return JUNQ_ERR_INVALID;
+        }
+        if (circuit->ready_deadline_ms != 0u &&
+            now_ms < circuit->ready_deadline_ms) {
+            return JUNQ_OK;
+        }
+        if (circuit->ready_deadline_ms != 0u) {
+            uint32_t attempts = circuit->reopen_attempts + 1u;
+            uint64_t backoff = junq_client_reopen_backoff(attempts);
+
+            circuit->ready_deadline_ms = 0u;
+            circuit->reopen_attempts = attempts;
+            circuit->next_reopen_ms =
+                (backoff > UINT64_MAX - now_ms) ? UINT64_MAX
+                                                : now_ms + backoff;
+            client->stats.ready_timeouts++;
+            return JUNQ_ERR_TIMEOUT;
+        }
+        if (circuit->reopen_attempts == 0u) {
+            return JUNQ_ERR_INVALID;
+        }
+        if (now_ms < circuit->next_reopen_ms) {
+            return JUNQ_OK;
+        }
+        return junq_client_circuit_reopen(client, circuit, now_ms);
+    }
+    circuit->ready_deadline_ms = 0u;
+    if (now_ms > circuit->expires_ms) {
+        return circuit->auto_reopen
+                   ? junq_client_circuit_reopen(client, circuit, now_ms)
+                   : JUNQ_ERR_INVALID;
     }
     if (circuit->rekey.pending) {
         if (now_ms < circuit->rekey.deadline_ms) {
@@ -907,6 +938,8 @@ junq_status junq_circuit_open(junq_client *client,
     out_circuit->next_seq = 0u;
     out_circuit->next_rekey_ms =
         now_ms + JUNQ_CIRCUIT_REKEY_INTERVAL_MS;
+    out_circuit->ready_deadline_ms =
+        now_ms + JUNQ_CIRCUIT_READY_TIMEOUT_MS;
 
     memset(&ticket, 0, sizeof(ticket));
     memcpy(ticket.route_id, out_circuit->circuit_id, JUNQ_CIRCUIT_ID_SIZE);
@@ -1127,6 +1160,8 @@ junq_status junq_circuit_close(junq_client *client, junq_circuit *circuit,
     if (status == JUNQ_OK) {
         circuit->active = 0;
         circuit->ready = 0;
+        circuit->auto_reopen = 0;
+        circuit->ready_deadline_ms = 0u;
     }
     return status;
 }

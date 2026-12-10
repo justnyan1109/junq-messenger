@@ -935,13 +935,45 @@ int main(void)
             JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 12u);
         }
 
-        JUNQ_TEST_CHECK_EQ(junq_circuit_close(client, &circuit, 36700u),
+        /* Missing CIRCUIT_READY after reopen is retried with backoff. */
+        {
+            const junq_client_stats *stats = junq_client_stats_get(client);
+            uint64_t deadline = 36650u + JUNQ_CIRCUIT_READY_TIMEOUT_MS;
+            uint64_t retry_at;
+
+            circuit.ready = 0;
+            circuit.ready_deadline_ms = deadline;
+            circuit.reopen_attempts = 0u;
+            JUNQ_TEST_CHECK_EQ(junq_circuit_tick(client, &circuit,
+                                                 deadline - 1u),
+                               JUNQ_OK);
+            JUNQ_TEST_CHECK_EQ(junq_circuit_tick(client, &circuit, deadline),
+                               JUNQ_ERR_TIMEOUT);
+            JUNQ_TEST_CHECK_EQ(circuit.reopen_attempts, 1u);
+            JUNQ_TEST_CHECK(stats != NULL && stats->ready_timeouts >= 1u);
+
+            retry_at = circuit.next_reopen_ms;
+            JUNQ_TEST_CHECK_EQ(junq_circuit_tick(client, &circuit, retry_at),
+                               JUNQ_OK);
+            JUNQ_TEST_CHECK_EQ(circuit.ready, 0);
+            pump_rounds(&seed, retry_at, 50u);
+            JUNQ_TEST_CHECK_EQ(circuit.ready, 1);
+            JUNQ_TEST_CHECK_EQ(junq_circuit_send(
+                                   client, &circuit, &recipient,
+                                   (const uint8_t *)batch_message,
+                                   sizeof(batch_message) - 1u, retry_at),
+                               JUNQ_OK);
+            pump_until(&seed, retry_at, &recipient_ctx.count, 13u, 200u);
+            JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 13u);
+        }
+
+        JUNQ_TEST_CHECK_EQ(junq_circuit_close(client, &circuit, 43700u),
                            JUNQ_OK);
-        pump_rounds(&seed, 36700u, 50u);
+        pump_rounds(&seed, 43700u, 50u);
         JUNQ_TEST_CHECK_EQ(junq_circuit_send(
                                client, &circuit, &recipient,
                                (const uint8_t *)batch_message,
-                               sizeof(batch_message) - 1u, 36700u),
+                               sizeof(batch_message) - 1u, 43700u),
                            JUNQ_ERR_INVALID);
         {
             const junq_service_stats *r1 =

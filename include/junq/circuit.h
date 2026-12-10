@@ -24,6 +24,7 @@ extern "C" {
 #define JUNQ_CIRCUIT_REKEY_ACK_SIZE (JUNQ_CIRCUIT_ID_SIZE + 8u + 1u)
 #define JUNQ_CIRCUIT_REOPEN_BACKOFF_MS 2000u
 #define JUNQ_CIRCUIT_REOPEN_BACKOFF_MAX_MS 60000u
+#define JUNQ_CIRCUIT_READY_TIMEOUT_MS 5000u
 
 typedef struct junq_circuit_rekey_state {
     uint8_t cell_id[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_CELL_ID_SIZE];
@@ -49,6 +50,7 @@ typedef struct junq_circuit {
     uint64_t next_seq;
     uint64_t next_rekey_ms;
     uint64_t next_reopen_ms;
+    uint64_t ready_deadline_ms;
     uint32_t key_generation;
     uint32_t reopen_attempts;
     int active;
@@ -93,8 +95,10 @@ junq_status junq_circuit_rekey(junq_client *client, junq_circuit *circuit,
  * Drives timed rotation and rekey retry. When no rekey is pending, starts one
  * once next_rekey_ms is reached. While pending, resends the same cells until
  * the ACK is applied or the retry budget is exhausted (old keys stay active).
- * With auto_reopen set, a failed rekey or an expired circuit is replaced by a
- * fresh setup on the same route, which pays one new route ticket.
+ * With auto_reopen set, a failed rekey, an expired circuit, or a missing
+ * CIRCUIT_READY after the setup timeout is replaced by a fresh setup on the
+ * same route, which pays one new route ticket. Failed attempts use
+ * exponential backoff.
  */
 junq_status junq_circuit_tick(junq_client *client, junq_circuit *circuit,
                               uint64_t now_ms);
