@@ -40,49 +40,103 @@ jnet даёт:
 
 ## Статус
 
-Реализован сетевой каркас и PQ onion-путь:
+Коротко: ядро, PQ onion, stateful circuit, сервисные узлы и клиент уже
+работают в loopback и через jnet-транспорт. Полного CLI-демо, offline
+storage и защиты от глобального наблюдателя пока нет.
 
-- `junq_core`: статусы, время, буферы, конфиг, роли, карта;
-- транспорт: loopback и jnet-адаптер, bounded queues, защита от реентера,
-  ошибки `NO_ROUTE`/`AGAIN`/`LIMIT`/`BUSY`;
-- jnet подключён как submodule `third_party/jnet` (коммит `3d9b01b`);
-  линки и E2E-сессии jnet — hybrid X25519+ML-KEM-768 / ML-DSA-65;
-- постквантовая identity: Ed25519+ML-DSA-65 и X25519+ML-KEM-768;
-- envelope 10713 B: hybrid KEM, ChaCha20-Poly1305, hybrid подпись, padding;
-  sender/recipient id не входят в открытый заголовок (v3);
+### Что уже готово
+
+**Транспорт и identity**
+
+- `junq_transport`: loopback и jnet-адаптер, bounded queues, ошибки
+  `NO_ROUTE`/`AGAIN`/`LIMIT`/`BUSY`;
+- PQ identity: Ed25519+ML-DSA-65 и X25519+ML-KEM-768;
+- jnet подключён как submodule `third_party/jnet`; линки и E2E-сессии
+  jnet — hybrid PQ.
+
+**Сообщения и onion**
+
+- envelope v3, 10713 B: hybrid KEM, ChaCha20-Poly1305, hybrid подпись,
+  padding, без sender/recipient id в открытом заголовке;
 - sealed sender: `junq_envelope_open_any` находит отправителя по
-  `sender_key_id` внутри AEAD (до 64 контактов, одна проверка подписи);
-- ячейка 16384 B, replay-окно, 3-hop onion с hybrid KEM на каждом слое;
-- минимальный seed-генератор: commit/reveal, эпохи, порог, fallback;
-- оплата маршрута: один Argon2id-тикет на 3-hop маршрут (params 0 для
-  тестов, params 1 — 64 MiB / t=10 / p=4, ~1.5 s на среднем телефоне);
-- `junq_service` и `junq_client`; loopback integration
-  A → R1 → R2 → R3 → B: relay пересылает ciphertext, получатель
-  расшифровывает, неверный PoW и replay отклоняются;
-- динамическая `junq_policy`: независимо выбираются onion KEM, E2E KEM,
-  подпись, размер cell (4/8/16 KiB), размер plaintext и число hop'ов;
-  дефолт — hybrid PQ, `compact`/`ec` — явный выбор клиента;
-- cover: валидные onion-ячейки того же размера + scheduler interval/jitter;
-  финальный узел дропает, метрика `cover_drops`;
+  `sender_key_id` внутри AEAD;
+- onion на 1–3 hop, ячейка 4/8/16 KiB, replay-окно, TTL;
+- `junq_policy`: независимо выбираются onion KEM, E2E KEM, подпись,
+  размер cell, размер plaintext и число hop'ов. Дефолт — hybrid PQ;
+  `compact`/`ec` — явный выбор клиента.
+
+**Seed и оплата маршрута**
+
+- commit/reveal seed-генератор: эпохи по 15 s, порог, fallback;
+- один Argon2id-тикет на 3-hop маршрут; params 0 для тестов, params 1 —
+  64 MiB / t=10 / p=4 (~1.5 s на среднем телефоне);
+- cover/data наблюдения подмешиваются в entropy pool через секретное
+  сэмплирование (~1/8), control — полностью.
+
+**Cover и batching**
+
+- cover — валидные onion-ячейки того же размера; финальный узел их
+  дропает (`cover_drops`);
 - batching: real cells в bounded queue, отправка пачкой по interval и
   добивка cover до `batch_min`;
-- stateful circuit: setup через 3 relay, один Argon2id, затем data/cover
-  по `circuit_id` без per-cell KEM/PoW; cover на circuit неотличим от DATA
-  на relay; есть onion-native `CIRCUIT_READY` ACK, close, signed hop
-  admission и per-hop rekey без нового PoW с ACK от каждого hop,
-  retry, таймером и auto-reopen с backoff/метриками;
-- service descriptors: self-signed node/roles/sign/kem, direct + forwarded
-  gossip по control-каналу, peer allow-list из конфига, dynamic
-  TOFU/score trust с отзывом, export/import и ручным pin/revoke, кэш и
-  descriptor-based admission (admission использует только direct
-  descriptor);
-- cover/data наблюдения смешиваются в entropy pool seed-генератора через
-  секретное сэмплирование (по умолчанию ~1/8), control — полностью;
-- 21 тест, `ctest` зелёный; A—B—C на jnet loopback TCP и полный
-  onion/circuit E2E на 3 relay.
+- при `cover_enabled` держится `batch_max <= batch_min`, чтобы за tick
+  уходило ровно `batch_min` ячеек.
 
-Пока не сделано: CLI-демо 3 ноды + 2 клиента поверх jnet, подписанные
-service descriptors, admission token, persistent identity, fuzz-таргеты.
+**Circuit**
+
+- setup через 1–3 relay, один Argon2id, затем data/cover по `circuit_id`
+  без per-cell KEM/PoW;
+- onion-native `CIRCUIT_READY` ACK, close, signed hop admission;
+- per-hop rekey без нового PoW: ACK от каждого hop, retry, плановая
+  ротация;
+- auto-reopen после неудачного rekey/истечения, backoff 2–60 s, token
+  bucket, метрики в `junq_client_stats`.
+
+**Сервисы и доверие**
+
+- `junq_service` и `junq_client`;
+- service descriptors: self-signed node/roles/sign/kem, direct + forwarded
+  gossip по control-каналу;
+- peer allow-list из конфига, dynamic TOFU/score trust с отзывом,
+  export/import и ручным pin/revoke;
+- descriptor-based admission: для проверки используется только direct
+  descriptor.
+
+**Тесты и инструменты**
+
+- 21 тест, `ctest` зелёный;
+- E2E A → R1 → R2 → R3 → B: relay пересылают ciphertext, получатель
+  расшифровывает, неверный PoW и replay отклоняются;
+- fuzz-цели: config, cell, envelope, descriptor, circuit, trust, onion;
+- `test_jnet_transport`: 3 узла A—B—C на loopback TCP.
+
+### Модули
+
+| Путь | Что внутри |
+| --- | --- |
+| `src/core` | статусы, clock, buf, config, policy |
+| `src/crypto` | identity, hybrid primitives |
+| `src/onion` | envelope, cell, onion, replay |
+| `src/beacon` | commit/reveal seed, Argon2id PoW |
+| `src/net` | node id, роли, service descriptors |
+| `src/transport` | интерфейс, loopback, jnet |
+| `src/service` | сервисный узел, descriptor gossip, trust, circuit state |
+| `src/client` | клиент, batching, cover, circuit open/send/rekey |
+| `src/circuit` | wire-форматы circuit setup/data/rekey |
+| `src/cover` | планировщик cover-ячеек |
+| `tools` | `junq-node`, `junq-client`, `junqctl` — пока заглушки CLI |
+| `tests` | unit-тесты и полный loopback E2E |
+| `fuzz` | libFuzzer/standalone цели для парсеров |
+
+### Чего пока нет
+
+- CLI-демо из 3 сервисных нод и 2 клиентов поверх jnet;
+- blind storage, федерации и offline-доставка;
+- persistent identity и persistent trust/TOFU;
+- группы, вложения, read receipts;
+- защита от глобального наблюдателя по объёму/таймингу;
+- нормальный GUI/TUI.
+
 План и ограничения — [`docs/16-onion-pow-plan.md`](docs/16-onion-pow-plan.md);
 jnet-сверка — [`docs/15-jnet-gaps.md`](docs/15-jnet-gaps.md).
 
