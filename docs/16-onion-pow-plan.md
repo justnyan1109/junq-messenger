@@ -58,7 +58,7 @@ token, persistent identity, fuzz, cover/batching.
 - Первый relay видит отправителя и время отправки.
 - Финальный relay знает, что он финальный, и видит destination service.
 - `cipher_len` ячейки убывает с каждым слоем: глубина onion видна.
-- Envelope v2 не содержит `sender_user`/`recipient_user` в открытом
+- Envelope v3 не содержит `sender_user`/`recipient_user` в открытом
   заголовке; финальный relay видит только opaque KEM ct/nonce/подпись.
   Первый relay по-прежнему знает transport-источник.
 - Глобальный наблюдатель не покрыт.
@@ -88,7 +88,7 @@ token, persistent identity, fuzz, cover/batching.
 - Нет double ratchet: компрометация статического hybrid KEM-ключа
   получателя раскрывает старые сообщения.
 - Ячейка 16 KiB, а не 4 KiB: hybrid KEM ciphertext (1120 B) и hybrid
-  envelope (10705 B) не помещаются в 4 KiB.
+  envelope (10713 B) не помещаются в 4 KiB.
 
 ## 3. Argon2id: расчёт сложности
 
@@ -287,7 +287,7 @@ padding        случайные байты до cipher_len - 16
 - Повтор → `JUNQ_ERR_REPLAY`, метрика, drop.
 - Получатель отдельно проверяет `message_id` envelope.
 
-## 6. Envelope v0
+## 6. Envelope v3
 
 ```text
 version          1
@@ -301,26 +301,26 @@ expires_at_ms    8
 kem_ct        1120   X25519+ML-KEM-768 ciphertext
 nonce           12
 payload_len      2   ciphertext length, includes tag
-payload       6160   6144 plaintext + 16 tag
+payload       6168   8 sender_key_id + 6144 plaintext + 16 tag
 signature     3373   Ed25519 sig || ML-DSA-65 sig
 ```
 
-Итого `JUNQ_ENVELOPE_SIZE = 1172 + 6160 + 3373 = 10705` байт.
+Итого `JUNQ_ENVELOPE_SIZE = 1172 + 6168 + 3373 = 10713` байт.
 
 - E2E: hybrid KEM shared secret → HKDF-SHA256 → ChaCha20-Poly1305.
 - AAD = envelope header before payload (1172 bytes).
-- Envelope v2 **не содержит** `sender_user`/`recipient_user` в открытом
+- Envelope v3 **не содержит** `sender_user`/`recipient_user` в открытом
   заголовке: relay и финальный service видят только KEM ct, nonce и
-  подпись. Получатель может открыть конверт через
-  `junq_envelope_open_any`: перебирает контакты, проверяет подпись
-  каждым ключом и возвращает индекс совпавшего отправителя. До KEM
-  decaps/AEAD доходит только совпавший контакт.
+  подпись. `junq_envelope_open_any` делает один KEM decaps/AEAD open,
+  читает `sender_key_id`, находит контакт по дешёвому хешу и проверяет
+  ровно одну подпись; O(N) остаётся только по SHA-256 контактов.
 - Plaintext внутри payload:
 
 ```text
-real_len   2
-message    real_len
-padding    random до JUNQ_ENVELOPE_PLAINTEXT_SIZE
+sender_key_id   8   SHA256("junq-sender-key-id-v1" || sign pk)[0..8]
+real_len        2
+message         real_len
+padding         random до JUNQ_ENVELOPE_PLAINTEXT_SIZE
 ```
 
 - `JUNQ_ENVELOPE_PLAINTEXT_SIZE = 6144`; максимум сообщения 6142 байта.
@@ -335,7 +335,7 @@ padding    random до JUNQ_ENVELOPE_PLAINTEXT_SIZE
 | Параметр | Значение |
 |---|---|
 | Максимум сообщения | **6142 байта** |
-| Envelope | 10705 байт |
+| Envelope | 10713 байт |
 | Ячейка | 16384 байт |
 | Hop'ов в onion | 3 |
 | Трафик на сообщение | ~48 KiB (3 × 16 KiB) |
@@ -497,8 +497,8 @@ handshake, а сообщения защищать симметричным MAC.
   cover/batching/фиксированные интервалы. Сейчас этого нет.
 - Sender/recipient id больше не входят в открытый envelope; остаются
   transport-источник на первом relay и destination service на финальном.
-  Sealed sender реализован через trial decryption
-  (`junq_envelope_open_any`, до 64 контактов).
+  Sealed sender: `sender_key_id` внутри AEAD, `junq_envelope_open_any`
+  делает один decrypt, O(N) SHA-256 по контактам и одну проверку подписи.
 
 ### Политика: независимые оси (реализовано)
 
@@ -632,7 +632,8 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 
 Дальше:
 
-1. Оптимизация sealed-sender подбора (кэш/подсказки) для больших списков.
+1. Индекс `sender_key_id -> contact` и ограничение timing-утечек при
+   подборе; сейчас O(N) SHA-256 и одна проверка подписи.
 2. Более сильная неотличимость объёма/тайминга и метрики по hop'ам.
 3. Расширение fuzz-corpus и запуск дольше 60 s по расписанию.
 

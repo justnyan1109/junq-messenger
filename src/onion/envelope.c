@@ -76,6 +76,34 @@ static junq_status junq_env_derive_key(
                            sizeof(info) - 1u, key);
 }
 
+static junq_status junq_env_sender_id(const junq_identity *identity,
+                                      junq_sig_alg alg,
+                                      uint8_t out[JUNQ_ENVELOPE_SENDER_ID_SIZE])
+{
+    static const uint8_t info[] = "junq-sender-key-id-v1";
+    uint8_t input[sizeof(info) - 1u + JUNQ_HYBRID_SIGN_PUBLIC_SIZE];
+    uint8_t hash[JUNQ_HASH_SIZE];
+    const uint8_t *pk;
+    size_t pk_len = 0u;
+    junq_status status;
+
+    if (identity == NULL || out == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    pk = junq_identity_sign_pk_for(identity, alg, &pk_len);
+    if (pk == NULL || pk_len == 0u || pk_len > JUNQ_HYBRID_SIGN_PUBLIC_SIZE) {
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+    memcpy(input, info, sizeof(info) - 1u);
+    memcpy(input + sizeof(info) - 1u, pk, pk_len);
+    status = junq_sha256(input, sizeof(info) - 1u + pk_len, hash);
+    if (status == JUNQ_OK) {
+        memcpy(out, hash, JUNQ_ENVELOPE_SENDER_ID_SIZE);
+    }
+    junq_secure_zero(hash, sizeof(hash));
+    return status;
+}
+
 junq_status junq_envelope_seal(
     const junq_identity *sender, const junq_identity *recipient,
     const junq_policy *policy, junq_envelope_type type, uint16_t flags,
@@ -84,13 +112,16 @@ junq_status junq_envelope_seal(
     const uint8_t message_id[JUNQ_MESSAGE_ID_SIZE], uint8_t *out,
     size_t cap, size_t *out_len)
 {
-    uint8_t plaintext[JUNQ_ENVELOPE_MAX_PLAINTEXT];
+    uint8_t plaintext[JUNQ_ENVELOPE_MAX_PAYLOAD];
     uint8_t shared[JUNQ_KEY_SIZE];
     uint8_t key[JUNQ_KEY_SIZE];
+    uint8_t sender_id[JUNQ_ENVELOPE_SENDER_ID_SIZE];
     const uint8_t *recipient_pk;
     const uint8_t *sender_sk;
+    const uint8_t *sender_pk;
     size_t recipient_pk_len = 0u;
     size_t sender_sk_len = 0u;
+    size_t sender_pk_len = 0u;
     size_t kem_ct_len;
     size_t sig_len;
     size_t plaintext_size;
@@ -116,7 +147,8 @@ junq_status junq_envelope_seal(
         return status;
     }
     plaintext_size = policy->plaintext_size;
-    if (plaintext_size < 2u || plaintext_size > sizeof(plaintext) ||
+    if (plaintext_size < 2u ||
+        plaintext_size > JUNQ_ENVELOPE_MAX_PLAINTEXT ||
         message_len > plaintext_size - 2u) {
         return JUNQ_ERR_LIMIT;
     }
@@ -125,14 +157,21 @@ junq_status junq_envelope_seal(
                                             &recipient_pk_len);
     sender_sk = junq_identity_sign_sk_for(sender, policy->e2e_sig,
                                           &sender_sk_len);
+    sender_pk = junq_identity_sign_pk_for(sender, policy->e2e_sig,
+                                          &sender_pk_len);
     kem_ct_len = junq_kem_ciphertext_size(policy->e2e_kem);
     sig_len = junq_signature_size(policy->e2e_sig);
-    if (recipient_pk == NULL || sender_sk == NULL || kem_ct_len == 0u ||
-        sig_len == 0u) {
+    if (recipient_pk == NULL || sender_sk == NULL || sender_pk == NULL ||
+        kem_ct_len == 0u || sig_len == 0u) {
         return JUNQ_ERR_UNSUPPORTED;
     }
+    status = junq_env_sender_id(sender, policy->e2e_sig, sender_id);
+    if (status != JUNQ_OK) {
+        return status;
+    }
     header_size = JUNQ_ENVELOPE_COMMON_SIZE + kem_ct_len;
-    payload_len = plaintext_size + JUNQ_TAG_SIZE;
+    payload_len = JUNQ_ENVELOPE_SENDER_ID_SIZE + plaintext_size +
+                  JUNQ_TAG_SIZE;
     total = header_size + payload_len + sig_len;
     if (total > JUNQ_ENVELOPE_MAX_SIZE) {
         return JUNQ_ERR_LIMIT;
@@ -142,13 +181,17 @@ junq_status junq_envelope_seal(
         return JUNQ_ERR_LIMIT;
     }
 
-    memset(plaintext, 0, plaintext_size);
-    junq_env_wr16(plaintext, (uint16_t)message_len);
+    memset(plaintext, 0, JUNQ_ENVELOPE_SENDER_ID_SIZE + plaintext_size);
+    memcpy(plaintext, sender_id, JUNQ_ENVELOPE_SENDER_ID_SIZE);
+    junq_env_wr16(plaintext + JUNQ_ENVELOPE_SENDER_ID_SIZE,
+                  (uint16_t)message_len);
     if (message_len != 0u) {
-        memcpy(plaintext + 2u, message, message_len);
+        memcpy(plaintext + JUNQ_ENVELOPE_SENDER_ID_SIZE + 2u, message,
+               message_len);
     }
-    status = junq_random(plaintext + 2u + message_len,
-                         plaintext_size - 2u - message_len);
+    status = junq_random(
+        plaintext + JUNQ_ENVELOPE_SENDER_ID_SIZE + 2u + message_len,
+        plaintext_size - 2u - message_len);
     if (status != JUNQ_OK) {
         return status;
     }
@@ -196,7 +239,8 @@ junq_status junq_envelope_seal(
         junq_env_wr16(payload_len_ptr, wire_payload_len);
         sealed_len = payload_len;
         status = junq_aead_seal(key, nonce, out, (size_t)header_size,
-                                plaintext, plaintext_size,
+                                plaintext,
+                                JUNQ_ENVELOPE_SENDER_ID_SIZE + plaintext_size,
                                 out + header_size, &sealed_len);
         if (status != JUNQ_OK || sealed_len != payload_len) {
             junq_secure_zero(shared, sizeof(shared));
@@ -215,35 +259,43 @@ junq_status junq_envelope_seal(
     return status;
 }
 
-junq_status junq_envelope_open(
-    const junq_identity *recipient, const junq_identity *sender,
+static junq_status junq_env_open_common(
+    const junq_identity *recipient, const junq_identity *expected_sender,
+    const junq_identity *contacts, size_t contact_count,
     const uint8_t *envelope, size_t envelope_len, uint64_t now_ms,
     uint8_t *out_message, size_t cap, size_t *out_len,
-    junq_envelope_info *out_info)
+    junq_envelope_info *out_info, size_t *out_sender_index)
 {
-    uint8_t plaintext[JUNQ_ENVELOPE_MAX_PLAINTEXT];
+    uint8_t plaintext[JUNQ_ENVELOPE_MAX_PAYLOAD];
     uint8_t shared[JUNQ_KEY_SIZE];
     uint8_t key[JUNQ_KEY_SIZE];
+    uint8_t sender_id[JUNQ_ENVELOPE_SENDER_ID_SIZE];
+    uint8_t expected_id[JUNQ_ENVELOPE_SENDER_ID_SIZE];
     const uint8_t *recipient_sk;
-    const uint8_t *sender_pk;
+    const uint8_t *sign_pk = NULL;
     size_t recipient_sk_len = 0u;
-    size_t sender_pk_len = 0u;
+    size_t sign_pk_len = 0u;
     size_t kem_ct_len;
     size_t sig_len;
     size_t header_size;
-    uint16_t payload_len;
     size_t plaintext_len;
+    uint16_t payload_len;
     uint16_t real_len;
     junq_kem_alg kem_alg;
     junq_sig_alg sig_alg;
     junq_envelope_type type;
     junq_status status;
+    size_t i;
 
-    if (recipient == NULL || sender == NULL || envelope == NULL ||
-        out_len == NULL || !junq_identity_is_complete(recipient) ||
-        !junq_identity_is_complete(sender) ||
+    if (recipient == NULL || envelope == NULL || out_len == NULL ||
+        !junq_identity_is_complete(recipient) ||
         (out_message == NULL && cap != 0u) ||
+        (contacts == NULL && contact_count != 0u) ||
         envelope_len < JUNQ_ENVELOPE_COMMON_SIZE) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (expected_sender != NULL &&
+        !junq_identity_is_complete(expected_sender)) {
         return JUNQ_ERR_INVALID;
     }
     if (envelope[JUNQ_ENV_OFF_VERSION] != JUNQ_ENVELOPE_VERSION) {
@@ -262,11 +314,12 @@ junq_status junq_envelope_open(
         return JUNQ_ERR_INVALID;
     }
     header_size = JUNQ_ENVELOPE_COMMON_SIZE + kem_ct_len;
-    if (envelope_len < header_size + JUNQ_TAG_SIZE + sig_len) {
+    if (envelope_len < header_size + JUNQ_TAG_SIZE +
+                           JUNQ_ENVELOPE_SENDER_ID_SIZE + 2u + sig_len) {
         return JUNQ_ERR_INVALID;
     }
     payload_len = junq_env_rd16(envelope + header_size - 2u);
-    if (payload_len < JUNQ_TAG_SIZE ||
+    if (payload_len < JUNQ_TAG_SIZE + JUNQ_ENVELOPE_SENDER_ID_SIZE + 2u ||
         (size_t)payload_len - JUNQ_TAG_SIZE > sizeof(plaintext) ||
         header_size + (size_t)payload_len + sig_len != envelope_len) {
         return JUNQ_ERR_INVALID;
@@ -275,17 +328,6 @@ junq_status junq_envelope_open(
     if (junq_env_rd64(envelope + JUNQ_ENV_OFF_EXPIRES) != 0u &&
         now_ms >= junq_env_rd64(envelope + JUNQ_ENV_OFF_EXPIRES)) {
         return JUNQ_ERR_TTL;
-    }
-
-    sender_pk = junq_identity_sign_pk_for(sender, sig_alg, &sender_pk_len);
-    if (sender_pk == NULL || sender_pk_len != junq_sig_public_size(sig_alg)) {
-        return JUNQ_ERR_UNSUPPORTED;
-    }
-    status = junq_verify_alg(sig_alg, sender_pk, envelope,
-                             header_size + payload_len,
-                             envelope + header_size + payload_len);
-    if (status != JUNQ_OK) {
-        return status;
     }
 
     recipient_sk = junq_identity_kem_sk_for(recipient, kem_alg,
@@ -311,12 +353,74 @@ junq_status junq_envelope_open(
         header_size, envelope + header_size, payload_len, plaintext,
         &plaintext_len);
     junq_secure_zero(key, sizeof(key));
-    if (status != JUNQ_OK || plaintext_len < 2u) {
+    if (status != JUNQ_OK ||
+        plaintext_len < JUNQ_ENVELOPE_SENDER_ID_SIZE + 2u) {
         junq_secure_zero(plaintext, sizeof(plaintext));
         return (status != JUNQ_OK) ? status : JUNQ_ERR_INVALID;
     }
-    real_len = junq_env_rd16(plaintext);
-    if ((size_t)real_len > plaintext_len - 2u) {
+    memcpy(sender_id, plaintext, JUNQ_ENVELOPE_SENDER_ID_SIZE);
+
+    if (expected_sender != NULL) {
+        status = junq_env_sender_id(expected_sender, sig_alg, expected_id);
+        if (status != JUNQ_OK) {
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            return status;
+        }
+        if (memcmp(expected_id, sender_id,
+                   JUNQ_ENVELOPE_SENDER_ID_SIZE) != 0) {
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            return JUNQ_ERR_CRYPTO;
+        }
+        sign_pk = junq_identity_sign_pk_for(expected_sender, sig_alg,
+                                            &sign_pk_len);
+        if (sign_pk == NULL ||
+            sign_pk_len != junq_sig_public_size(sig_alg)) {
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            return JUNQ_ERR_UNSUPPORTED;
+        }
+    } else {
+        for (i = 0u; i < contact_count; i++) {
+            if (!junq_identity_is_complete(&contacts[i])) {
+                junq_secure_zero(plaintext, sizeof(plaintext));
+                return JUNQ_ERR_INVALID;
+            }
+            status = junq_env_sender_id(&contacts[i], sig_alg, expected_id);
+            if (status != JUNQ_OK) {
+                junq_secure_zero(plaintext, sizeof(plaintext));
+                return status;
+            }
+            if (memcmp(expected_id, sender_id,
+                       JUNQ_ENVELOPE_SENDER_ID_SIZE) != 0) {
+                continue;
+            }
+            sign_pk = junq_identity_sign_pk_for(&contacts[i], sig_alg,
+                                                &sign_pk_len);
+            if (sign_pk == NULL ||
+                sign_pk_len != junq_sig_public_size(sig_alg)) {
+                junq_secure_zero(plaintext, sizeof(plaintext));
+                return JUNQ_ERR_UNSUPPORTED;
+            }
+            if (out_sender_index != NULL) {
+                *out_sender_index = i;
+            }
+            break;
+        }
+        if (sign_pk == NULL) {
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            return JUNQ_ERR_NOT_FOUND;
+        }
+    }
+    status = junq_verify_alg(sig_alg, sign_pk, envelope,
+                             header_size + payload_len,
+                             envelope + header_size + payload_len);
+    if (status != JUNQ_OK) {
+        junq_secure_zero(plaintext, sizeof(plaintext));
+        return status;
+    }
+
+    real_len = junq_env_rd16(plaintext + JUNQ_ENVELOPE_SENDER_ID_SIZE);
+    if ((size_t)real_len >
+        plaintext_len - JUNQ_ENVELOPE_SENDER_ID_SIZE - 2u) {
         junq_secure_zero(plaintext, sizeof(plaintext));
         return JUNQ_ERR_INVALID;
     }
@@ -326,7 +430,8 @@ junq_status junq_envelope_open(
         return JUNQ_ERR_LIMIT;
     }
     if (real_len != 0u) {
-        memcpy(out_message, plaintext + 2u, real_len);
+        memcpy(out_message,
+               plaintext + JUNQ_ENVELOPE_SENDER_ID_SIZE + 2u, real_len);
     }
     *out_len = (size_t)real_len;
     if (out_info != NULL) {
@@ -346,41 +451,27 @@ junq_status junq_envelope_open(
     return JUNQ_OK;
 }
 
+junq_status junq_envelope_open(
+    const junq_identity *recipient, const junq_identity *sender,
+    const uint8_t *envelope, size_t envelope_len, uint64_t now_ms,
+    uint8_t *out_message, size_t cap, size_t *out_len,
+    junq_envelope_info *out_info)
+{
+    return junq_env_open_common(recipient, sender, NULL, 0u, envelope,
+                                envelope_len, now_ms, out_message, cap,
+                                out_len, out_info, NULL);
+}
+
 junq_status junq_envelope_open_any(
     const junq_identity *recipient, const junq_identity *contacts,
     size_t contact_count, const uint8_t *envelope, size_t envelope_len,
     uint64_t now_ms, uint8_t *out_message, size_t cap, size_t *out_len,
     junq_envelope_info *out_info, size_t *out_sender_index)
 {
-    size_t i;
-
-    if (recipient == NULL || envelope == NULL || out_len == NULL ||
-        (contacts == NULL && contact_count != 0u) ||
-        (out_message == NULL && cap != 0u) ||
-        !junq_identity_is_complete(recipient)) {
-        return JUNQ_ERR_INVALID;
-    }
     if (contact_count > JUNQ_ENVELOPE_TRIAL_MAX) {
         return JUNQ_ERR_LIMIT;
     }
-    for (i = 0u; i < contact_count; i++) {
-        junq_status status;
-
-        if (!junq_identity_is_complete(&contacts[i])) {
-            return JUNQ_ERR_INVALID;
-        }
-        status = junq_envelope_open(recipient, &contacts[i], envelope,
-                                    envelope_len, now_ms, out_message, cap,
-                                    out_len, out_info);
-        if (status == JUNQ_OK) {
-            if (out_sender_index != NULL) {
-                *out_sender_index = i;
-            }
-            return JUNQ_OK;
-        }
-        if (status != JUNQ_ERR_CRYPTO) {
-            return status;
-        }
-    }
-    return JUNQ_ERR_NOT_FOUND;
+    return junq_env_open_common(recipient, NULL, contacts, contact_count,
+                                envelope, envelope_len, now_ms, out_message,
+                                cap, out_len, out_info, out_sender_index);
 }

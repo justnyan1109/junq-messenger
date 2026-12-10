@@ -178,7 +178,8 @@ typedef struct junq_transport_ops {
   `TTL=0` → drop + метрика.
 - Envelope: version, type, flags, message_id[16], created_at,
   expires_at, kem_ct[1120], nonce, payload, hybrid signature. Sender и
-  recipient id в открытом заголовке отсутствуют (v2).
+  recipient id в открытом заголовке отсутствуют (v3); sender_key_id
+  лежит внутри AEAD payload.
 - Onion: 3 hop, stateless; X25519+ML-KEM-768 → HKDF-SHA256 →
   ChaCha20-Poly1305; Ed25519+ML-DSA-65 подпись; доменное разделение на
   каждый слой; constant-time MAC; zeroize.

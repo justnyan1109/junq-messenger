@@ -2,10 +2,11 @@
 
 #include <string.h>
 
+#include "junq/envelope.h"
+
 #define JUNQ_POLICY_CELL_COMMON 29u
 #define JUNQ_POLICY_LAYER_COMMON 52u
 #define JUNQ_POLICY_ROUTE_TICKET 64u
-#define JUNQ_POLICY_ENVELOPE_COMMON 116u
 
 void junq_policy_default(junq_policy *policy)
 {
@@ -88,7 +89,8 @@ size_t junq_policy_envelope_size(const junq_policy *policy)
     if (ct_len == 0u || sig_len == 0u || policy->plaintext_size < 2u) {
         return 0u;
     }
-    return JUNQ_POLICY_ENVELOPE_COMMON + ct_len + policy->plaintext_size +
+    return JUNQ_ENVELOPE_COMMON_SIZE + ct_len +
+           JUNQ_ENVELOPE_SENDER_ID_SIZE + policy->plaintext_size +
            JUNQ_TAG_SIZE + sig_len;
 }
 
@@ -109,7 +111,7 @@ size_t junq_policy_max_message(const junq_policy *policy)
     if (envelope == 0u || ct_len == 0u || sig_len == 0u) {
         return 0u;
     }
-    env_header = JUNQ_POLICY_ENVELOPE_COMMON + ct_len;
+    env_header = JUNQ_ENVELOPE_COMMON_SIZE + ct_len;
     env_overhead = env_header + JUNQ_TAG_SIZE + sig_len;
     if (envelope <= env_overhead || policy->plaintext_size < 2u) {
         return 0u;
