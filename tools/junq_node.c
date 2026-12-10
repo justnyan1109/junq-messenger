@@ -200,6 +200,37 @@ static int load_node_identity(const char *dir, const char *passphrase,
     return 1;
 }
 
+static int wait_for_any_peer(junq_transport *transport, unsigned timeout_ms)
+{
+    junq_clock clock;
+    const junq_node_id *self;
+    unsigned elapsed = 0u;
+
+    if (junq_clock_system(&clock) != JUNQ_OK) {
+        return 0;
+    }
+    self = junq_transport_local_id(transport);
+    while (elapsed < timeout_ms) {
+        junq_map_entry entries[16];
+        uint64_t now_ms = 0u;
+        size_t count;
+        size_t i;
+
+        (void)junq_clock_now_ms(&clock, &now_ms);
+        (void)junq_transport_poll(transport, now_ms, 64u);
+        count = junq_transport_map_snapshot(transport, entries, 16u);
+        for (i = 0u; i < count; i++) {
+            if (self == NULL ||
+                !junq_node_id_equal(&entries[i].node_id, self)) {
+                return 1;
+            }
+        }
+        junq_cli_sleep_ms(10u);
+        elapsed += 10u;
+    }
+    return 0;
+}
+
 static int run_node(const char *dir, const char *passphrase, int listen,
                     uint16_t listen_port, int bind_any, const char *const *peers,
                     size_t peer_count, const char *trusted_entry,
@@ -263,6 +294,14 @@ static int run_node(const char *dir, const char *passphrase, int listen,
         goto cleanup_ids;
     }
     bound_port = junq_transport_jnet_bound_port(transport);
+    if (peer_count != 0u) {
+        if (!wait_for_any_peer(transport, 15000u)) {
+            fprintf(stderr, "warning: no relay route after 15s\n");
+        } else {
+            printf("[system] relay connected\n");
+            fflush(stdout);
+        }
+    }
 
     memset(&service_config, 0, sizeof(service_config));
     service_config.identity = &junq_id;
@@ -334,9 +373,14 @@ static int run_node(const char *dir, const char *passphrase, int listen,
             stats = junq_service_stats_get(service);
             if (stats != NULL &&
                 now_ms >= last_stats_ms + 30000u) {
-                printf("stats: cells_rx=%llu delivered=%llu "
+                junq_map_entry entries[16];
+                size_t map_count =
+                    junq_transport_map_snapshot(transport, entries, 16u);
+
+                printf("stats: peers=%zu cells_rx=%llu delivered=%llu "
                        "circuit_setups=%llu circuit_cells=%llu "
                        "circuit_drops=%llu descriptor=%llu\n",
+                       map_count,
                        (unsigned long long)stats->cells_rx,
                        (unsigned long long)stats->delivered,
                        (unsigned long long)stats->circuit_setups,

@@ -230,7 +230,7 @@ junq-client --init --dir a     --name a
 
 ```sh
 set -a; . ./env; set +a
-junq-node --run --dir relay --listen 45871 --bind-any --name relay
+junq-node --run --dir relay --listen 49731 --bind-any --name relay
 ```
 
 3. B (локально, за NAT): подключается к relay и принимает сообщения.
@@ -238,7 +238,7 @@ junq-node --run --dir relay --listen 45871 --bind-any --name relay
 ```sh
 set -a; . ./env; set +a
 junq-node --run --dir b \
-  --peer VPS_IP:45871 \
+  --peer VPS_IP:49731 \
   --trusted-entry VPS_NODE_ID:relay/junq.pub \
   --contact a/junq.pub --name b
 ```
@@ -247,7 +247,7 @@ junq-node --run --dir b \
 
 ```sh
 set -a; . ./env; set +a
-junq-client --send --dir a --peer VPS_IP:45871 \
+junq-client --send --dir a --peer VPS_IP:49731 \
   --hop VPS_NODE_ID:relay/junq.pub \
   --hop B_NODE_ID:b/junq.pub \
   --to b/junq.pub --message "hello" --wait-ms 8000
@@ -255,6 +255,42 @@ junq-client --send --dir a --peer VPS_IP:45871 \
 
 B печатает `[b] message len=...: hello`. Если A стартовал слишком рано,
 повторите отправку: jnet-сессия ещё не установилась.
+
+### Интерактивный чат
+
+Обе стороны могут запустить `--chat`: процесс одновременно принимает
+сообщения и отправляет строки из stdin. Нужны `--trusted-entry` (relay,
+который подписывает admission) и маршрут `[relay, peer]`.
+
+Сторона A:
+
+```sh
+junq-client --chat --dir a --peer VPS_IP:49731 \
+  --hop VPS_NODE_ID:relay/junq.pub \
+  --hop B_NODE_ID:b/junq.pub \
+  --to b/junq.pub \
+  --trusted-entry VPS_NODE_ID:relay/junq.pub \
+  --name a --peer-name b
+```
+
+Сторона B:
+
+```sh
+junq-client --chat --dir b --peer VPS_IP:49731 \
+  --hop VPS_NODE_ID:relay/junq.pub \
+  --hop A_NODE_ID:a/junq.pub \
+  --to a/junq.pub \
+  --trusted-entry VPS_NODE_ID:relay/junq.pub \
+  --name b --peer-name a
+```
+
+- обычная строка отправляется собеседнику;
+- `/status` — состояние circuit;
+- `/help` — команды;
+- `/quit` — выход.
+
+Для скриптов есть `--chat --once --message "hi"`: дождаться circuit,
+отправить одно сообщение и выйти.
 
 Это демо-режим: trust в памяти, без descriptor gossip и beacon. Для
 production нужен `--require-pow 1` и реальный seed.

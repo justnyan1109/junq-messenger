@@ -20,6 +20,12 @@ void junq_cli_print_hex(const char *name, const uint8_t *data, size_t len);
 int junq_cli_path_join(char *out, size_t cap, const char *dir,
                        const char *name);
 
+/*
+ * Non-blocking line input. Returns 1 when a full line is available in out
+ * (without the trailing newline), 0 when no line is ready yet.
+ */
+int junq_cli_poll_line(char *out, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif

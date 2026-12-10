@@ -9,11 +9,15 @@
 #include <string.h>
 
 #ifdef _WIN32
+#include <conio.h>
 #include <direct.h>
+#include <io.h>
 #include <windows.h>
 #else
+#include <sys/select.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 #endif
 
 int junq_cli_sleep_ms(unsigned ms)
@@ -142,3 +146,77 @@ void junq_cli_print_hex(const char *name, const uint8_t *data, size_t len)
     }
     fputc('\n', stdout);
 }
+
+#ifdef _WIN32
+static char line_buf[512];
+static size_t line_len;
+
+int junq_cli_poll_line(char *out, size_t cap)
+{
+    if (out == NULL || cap == 0u) {
+        return 0;
+    }
+    if (!_isatty(_fileno(stdin))) {
+        if (fgets(out, (int)cap, stdin) == NULL) {
+            return -1;
+        }
+        out[strcspn(out, "\r\n")] = '\0';
+        return 1;
+    }
+    while (_kbhit()) {
+        int ch = _getch();
+
+        if (ch == '\r' || ch == '\n') {
+            fputc('\n', stdout);
+            fflush(stdout);
+            line_buf[line_len] = '\0';
+            if (cap != 0u) {
+                size_t n = line_len < cap - 1u ? line_len : cap - 1u;
+
+                memcpy(out, line_buf, n);
+                out[n] = '\0';
+            }
+            line_len = 0u;
+            return 1;
+        }
+        if (ch == 8 || ch == 127) {
+            if (line_len != 0u) {
+                line_len--;
+                fputs("\b \b", stdout);
+                fflush(stdout);
+            }
+            continue;
+        }
+        if (ch >= 32 && ch < 127 && line_len + 1u < sizeof(line_buf)) {
+            line_buf[line_len++] = (char)ch;
+            fputc(ch, stdout);
+            fflush(stdout);
+        }
+    }
+    return 0;
+}
+#else
+int junq_cli_poll_line(char *out, size_t cap)
+{
+    fd_set set;
+    struct timeval tv;
+    int ready;
+
+    if (out == NULL || cap == 0u) {
+        return 0;
+    }
+    FD_ZERO(&set);
+    FD_SET(STDIN_FILENO, &set);
+    tv.tv_sec = 0;
+    tv.tv_usec = 0;
+    ready = select(STDIN_FILENO + 1, &set, NULL, NULL, &tv);
+    if (ready <= 0) {
+        return 0;
+    }
+    if (fgets(out, (int)cap, stdin) == NULL) {
+        return -1;
+    }
+    out[strcspn(out, "\r\n")] = '\0';
+    return 1;
+}
+#endif

@@ -15,7 +15,11 @@
 
 typedef struct client_ctx {
     junq_identity self;
+    junq_identity contact;
     junq_circuit *circuit;
+    const char *name;
+    const char *peer_name;
+    int have_contact;
     int ready;
     int acks;
 } client_ctx;
@@ -36,6 +40,11 @@ static void usage(void)
          "  junq-client --send --dir DIR [--pass-env ENV] --peer HOST:PORT\n"
          "              --hop NODE_HEX:PUB_FILE (1..3)\n"
          "              --to PUB_FILE --message TEXT [--wait-ms N]\n"
+         "  junq-client --chat --dir DIR [--pass-env ENV] --peer HOST:PORT\n"
+         "              --hop NODE_HEX:PUB_FILE (1..3) --to PUB_FILE\n"
+         "              --trusted-entry NODE_HEX:PUB_FILE\n"
+         "              [--name NAME] [--peer-name NAME]\n"
+         "              [--message TEXT] [--once]\n"
          "\n"
          "ENV must contain the identity passphrase (default JUNQ_PASS).");
 }
@@ -88,16 +97,29 @@ static void on_envelope(void *ctx, const junq_node_id *prev_hop,
     }
     if (junq_envelope_open(&client->self, &client->self, envelope, len,
                            now_ms, payload, sizeof(payload), &payload_len,
-                           &info) != JUNQ_OK) {
+                           &info) == JUNQ_OK) {
+        if (info.type == JUNQ_ENVELOPE_CONTROL &&
+            payload_len == JUNQ_CIRCUIT_ID_SIZE &&
+            memcmp(payload, client->circuit->circuit_id,
+                   JUNQ_CIRCUIT_ID_SIZE) == 0) {
+            client->circuit->ready = 1;
+            client->ready = 1;
+            client->acks++;
+        }
         return;
     }
-    if (info.type == JUNQ_ENVELOPE_CONTROL &&
-        payload_len == JUNQ_CIRCUIT_ID_SIZE &&
-        memcmp(payload, client->circuit->circuit_id,
-               JUNQ_CIRCUIT_ID_SIZE) == 0) {
-        client->circuit->ready = 1;
-        client->ready = 1;
-        client->acks++;
+    if (!client->have_contact) {
+        return;
+    }
+    if (junq_envelope_open(&client->self, &client->contact, envelope, len,
+                           now_ms, payload, sizeof(payload), &payload_len,
+                           &info) == JUNQ_OK &&
+        (info.type == JUNQ_ENVELOPE_DATA ||
+         info.type == JUNQ_ENVELOPE_RECEIPT)) {
+        printf("\r[%s] %.*s\n> ",
+               client->peer_name != NULL ? client->peer_name : "peer",
+               (int)payload_len, (const char *)payload);
+        fflush(stdout);
     }
 }
 
@@ -260,6 +282,33 @@ static int wait_for_peer(junq_transport *transport, const junq_node_id *id,
         elapsed += 10u;
     }
     return 0;
+}
+
+static int load_trusted_entry(const char *arg,
+                              junq_service_trusted_entry *out)
+{
+    char node_hex[JUNQ_NODE_ID_TEXT_SIZE];
+    const char *colon;
+    junq_identity pub;
+
+    if (arg == NULL || out == NULL) {
+        return 0;
+    }
+    colon = strchr(arg, ':');
+    if (colon == NULL ||
+        (size_t)(colon - arg) != JUNQ_NODE_ID_HEX_SIZE) {
+        return 0;
+    }
+    memcpy(node_hex, arg, JUNQ_NODE_ID_HEX_SIZE);
+    node_hex[JUNQ_NODE_ID_HEX_SIZE] = '\0';
+    if (junq_node_id_from_hex(&out->node_id, node_hex) != JUNQ_OK ||
+        junq_identity_public_load(colon + 1, &pub) != JUNQ_OK) {
+        return 0;
+    }
+    out->enabled = 1;
+    memcpy(out->sign_pk, pub.sign_pk, JUNQ_HYBRID_SIGN_PUBLIC_SIZE);
+    out->sign_pk_len = JUNQ_HYBRID_SIGN_PUBLIC_SIZE;
+    return 1;
 }
 
 static int send_message(const char *dir, const char *passphrase,
@@ -461,19 +510,296 @@ cleanup_ids:
     return rc;
 }
 
+static int chat_mode(const char *dir, const char *passphrase,
+                     const char *peer_text, const char *const *hops,
+                     size_t hop_count, const char *to_file,
+                     const char *trusted_entry, const char *name,
+                     const char *peer_name, const char *initial_message,
+                     int once)
+{
+    jnet_identity jnet_id;
+    junq_identity junq_id;
+    junq_identity recipient;
+    junq_identity hop_pub;
+    junq_jnet_peer peer;
+    char peer_host[256];
+    junq_transport *transport = NULL;
+    junq_beacon *beacon = NULL;
+    junq_service *service = NULL;
+    junq_client *client = NULL;
+    junq_client_config client_config;
+    junq_service_config service_config;
+    junq_jnet_options transport_options;
+    junq_onion_route route;
+    junq_circuit circuit;
+    client_ctx ctx;
+    junq_clock clock;
+    uint64_t now_ms = 0u;
+    size_t i;
+    int rc = 1;
+    int announced = 0;
+
+    memset(&route, 0, sizeof(route));
+    memset(&circuit, 0, sizeof(circuit));
+    memset(&ctx, 0, sizeof(ctx));
+    if (hop_count == 0u || hop_count > MAX_HOPS || trusted_entry == NULL) {
+        fprintf(stderr, "--chat needs --hop (1..3) and --trusted-entry\n");
+        return 2;
+    }
+    if (jnet_net_init() != JNET_OK || jnet_crypto_init() != JNET_OK) {
+        fprintf(stderr, "jnet init failed\n");
+        return 1;
+    }
+    if (!load_client_identity(dir, passphrase, &jnet_id, &junq_id)) {
+        return 1;
+    }
+    if (junq_identity_public_load(to_file, &recipient) != JUNQ_OK) {
+        fprintf(stderr, "cannot load --to %s\n", to_file);
+        goto cleanup_ids;
+    }
+    if (!parse_peer(peer_text, peer_host, sizeof(peer_host), &peer.port)) {
+        fprintf(stderr, "bad --peer (want host:port)\n");
+        goto cleanup_ids;
+    }
+    peer.host = peer_host;
+
+    junq_jnet_options_init(&transport_options);
+    transport_options.identity = &jnet_id;
+    transport_options.roles = JUNQ_ROLE_CLIENT;
+    transport_options.peers = &peer;
+    transport_options.peer_count = 1u;
+    transport = junq_transport_jnet_new(&transport_options);
+    if (transport == NULL) {
+        fprintf(stderr, "cannot create transport\n");
+        goto cleanup_ids;
+    }
+    beacon = make_dev_beacon(junq_transport_local_id(transport));
+    if (beacon == NULL) {
+        fprintf(stderr, "cannot create dev beacon\n");
+        goto cleanup;
+    }
+
+    ctx.self = junq_id;
+    ctx.contact = recipient;
+    ctx.have_contact = 1;
+    ctx.circuit = &circuit;
+    ctx.name = name;
+    ctx.peer_name = peer_name;
+    memset(&service_config, 0, sizeof(service_config));
+    service_config.identity = &junq_id;
+    service_config.transport = transport;
+    service_config.roles = JUNQ_ROLE_CLIENT;
+    service_config.require_pow = 0;
+    service_config.on_envelope = on_envelope;
+    service_config.on_circuit_ready = on_circuit_ready;
+    service_config.ctx = &ctx;
+    if (!load_trusted_entry(trusted_entry, &service_config.trusted_entry)) {
+        fprintf(stderr, "bad --trusted-entry (want NODE_HEX:PUB_FILE)\n");
+        goto cleanup;
+    }
+    service = junq_service_new(&service_config);
+    if (service == NULL) {
+        fprintf(stderr, "cannot create service\n");
+        goto cleanup;
+    }
+
+    memset(&client_config, 0, sizeof(client_config));
+    client_config.identity = &junq_id;
+    client_config.transport = transport;
+    client_config.beacon = beacon;
+    junq_policy_default(&client_config.policy);
+    client_config.policy.hop_count = (uint8_t)hop_count;
+    client_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
+    client_config.ttl_ms = 60000u;
+    client = junq_client_new(&client_config);
+    if (client == NULL) {
+        fprintf(stderr, "cannot create client\n");
+        goto cleanup;
+    }
+
+    route.hop_count = (uint8_t)hop_count;
+    for (i = 0u; i < hop_count; i++) {
+        const char *arg = hops[i];
+        const char *colon = strchr(arg, ':');
+        char node_hex[JUNQ_NODE_ID_TEXT_SIZE];
+        const uint8_t *kem_pk;
+        size_t kem_pk_len = 0u;
+
+        if (colon == NULL ||
+            (size_t)(colon - arg) != JUNQ_NODE_ID_HEX_SIZE) {
+            fprintf(stderr, "bad --hop (want NODE_HEX:PUB_FILE)\n");
+            goto cleanup;
+        }
+        memcpy(node_hex, arg, JUNQ_NODE_ID_HEX_SIZE);
+        node_hex[JUNQ_NODE_ID_HEX_SIZE] = '\0';
+        if (junq_node_id_from_hex(&route.hops[i].node_id, node_hex) !=
+                JUNQ_OK ||
+            junq_identity_public_load(colon + 1, &hop_pub) != JUNQ_OK) {
+            fprintf(stderr, "cannot load hop %s\n", arg);
+            goto cleanup;
+        }
+        kem_pk = junq_identity_kem_pk_for(&hop_pub,
+                                          client_config.policy.onion_kem,
+                                          &kem_pk_len);
+        if (kem_pk == NULL || kem_pk_len > sizeof(route.hops[i].kem_pk)) {
+            fprintf(stderr, "hop %zu has no usable KEM key\n", i);
+            goto cleanup;
+        }
+        memcpy(route.hops[i].kem_pk, kem_pk, kem_pk_len);
+        route.hops[i].kem_pk_len = kem_pk_len;
+    }
+
+    if (junq_clock_system(&clock) != JUNQ_OK) {
+        goto cleanup;
+    }
+    printf("[system] connecting to relay...\n");
+    fflush(stdout);
+    if (!wait_for_peer(transport, &route.hops[0].node_id, 8000u)) {
+        fprintf(stderr, "relay route timeout\n");
+        goto cleanup;
+    }
+    (void)junq_clock_now_ms(&clock, &now_ms);
+    {
+        junq_status status = junq_circuit_open(client, &route, now_ms,
+                                               &circuit);
+
+        if (status != JUNQ_OK) {
+            fprintf(stderr, "circuit open failed: %d\n", (int)status);
+            goto cleanup;
+        }
+    }
+    junq_circuit_set_auto_reopen(&circuit, 1);
+    printf("[system] opening circuit as %s...\n",
+           name != NULL ? name : "client");
+    fflush(stdout);
+
+    {
+        int sent_initial = 0;
+        int stdin_eof = once ? 1 : 0;
+        uint64_t exit_at_ms = 0u;
+
+        while (!stop_requested) {
+            char line[512];
+            int got = 0;
+
+            (void)junq_clock_now_ms(&clock, &now_ms);
+            (void)junq_circuit_tick(client, &circuit, now_ms);
+            (void)junq_transport_poll(transport, now_ms, 64u);
+            if (circuit.ready && !announced) {
+                printf("\r[system] connected. type /quit to exit.\n> ");
+                fflush(stdout);
+                announced = 1;
+                if (initial_message != NULL && !sent_initial) {
+                    junq_status status = junq_circuit_send(
+                        client, &circuit, &recipient,
+                        (const uint8_t *)initial_message,
+                        strlen(initial_message), now_ms);
+
+                    if (status != JUNQ_OK) {
+                        printf("[system] send failed: %d\n", (int)status);
+                    } else {
+                        printf("[you] %s\n> ", initial_message);
+                    }
+                    fflush(stdout);
+                    sent_initial = 1;
+                    exit_at_ms = once ? now_ms + 1000u : 0u;
+                } else if (once) {
+                    exit_at_ms = now_ms + 500u;
+                }
+            } else if (!circuit.ready && announced) {
+                printf("\r[system] circuit lost, reconnecting...\n> ");
+                fflush(stdout);
+                announced = 0;
+            }
+            if (exit_at_ms != 0u && now_ms >= exit_at_ms) {
+                break;
+            }
+            if (!stdin_eof) {
+                got = junq_cli_poll_line(line, sizeof(line));
+                if (got < 0) {
+                    if (!once) {
+                        break;
+                    }
+                    stdin_eof = 1;
+                    got = 0;
+                }
+            }
+            if (got == 1) {
+                if (strcmp(line, "/quit") == 0 ||
+                    strcmp(line, "/exit") == 0) {
+                    break;
+                }
+                if (strcmp(line, "/help") == 0) {
+                    printf("[system] /help /status /quit; anything else is sent\n> ");
+                    fflush(stdout);
+                    continue;
+                }
+                if (strcmp(line, "/status") == 0) {
+                    printf("[system] ready=%d key_generation=%u\n> ",
+                           circuit.ready,
+                           (unsigned)circuit.key_generation);
+                    fflush(stdout);
+                    continue;
+                }
+                if (line[0] == '\0') {
+                    printf("> ");
+                    fflush(stdout);
+                    continue;
+                }
+                if (!circuit.ready) {
+                    printf("[system] circuit is not ready yet\n> ");
+                    fflush(stdout);
+                    continue;
+                }
+                {
+                    junq_status status = junq_circuit_send(
+                        client, &circuit, &recipient,
+                        (const uint8_t *)line, strlen(line), now_ms);
+
+                    if (status != JUNQ_OK) {
+                        printf("[system] send failed: %d\n> ",
+                               (int)status);
+                    } else {
+                        printf("> ");
+                    }
+                    fflush(stdout);
+                }
+            } else {
+                junq_cli_sleep_ms(10u);
+            }
+        }
+    }
+    (void)junq_circuit_close(client, &circuit, now_ms);
+    rc = 0;
+
+cleanup:
+    junq_client_free(client);
+    junq_service_free(service);
+    junq_beacon_free(beacon);
+    junq_transport_destroy(transport);
+cleanup_ids:
+    junq_identity_clear(&junq_id);
+    jnet_identity_clear(&jnet_id);
+    return rc;
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = ".";
     const char *pass_env = "JUNQ_PASS";
     const char *name = NULL;
+    const char *peer_name = "peer";
     const char *peer = NULL;
     const char *to_file = NULL;
     const char *message = NULL;
+    const char *trusted_entry = NULL;
     const char *hops[MAX_HOPS];
     size_t hop_count = 0u;
     uint64_t wait_ms = 5000u;
     int init = 0;
     int send = 0;
+    int chat = 0;
+    int once = 0;
     int i;
 
     signal(SIGINT, on_signal);
@@ -484,12 +810,20 @@ int main(int argc, char **argv)
             init = 1;
         } else if (strcmp(argv[i], "--send") == 0) {
             send = 1;
+        } else if (strcmp(argv[i], "--chat") == 0) {
+            chat = 1;
+        } else if (strcmp(argv[i], "--once") == 0) {
+            once = 1;
         } else if (strcmp(argv[i], "--dir") == 0 && i + 1 < argc) {
             dir = argv[++i];
         } else if (strcmp(argv[i], "--pass-env") == 0 && i + 1 < argc) {
             pass_env = argv[++i];
         } else if (strcmp(argv[i], "--name") == 0 && i + 1 < argc) {
             name = argv[++i];
+        } else if (strcmp(argv[i], "--peer-name") == 0 && i + 1 < argc) {
+            peer_name = argv[++i];
+        } else if (strcmp(argv[i], "--trusted-entry") == 0 && i + 1 < argc) {
+            trusted_entry = argv[++i];
         } else if (strcmp(argv[i], "--peer") == 0 && i + 1 < argc) {
             peer = argv[++i];
         } else if (strcmp(argv[i], "--hop") == 0 && i + 1 < argc) {
@@ -521,7 +855,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "passphrase env %s is not set\n", pass_env);
             return 2;
         }
-        if (init == send) {
+        if ((init ? 1 : 0) + (send ? 1 : 0) + (chat ? 1 : 0) != 1) {
             usage();
             return 2;
         }
@@ -529,9 +863,21 @@ int main(int argc, char **argv)
             (void)junq_cli_mkdir(dir);
             return init_client(dir, passphrase, name);
         }
-        if (peer == NULL || to_file == NULL || message == NULL ||
-            hop_count == 0u) {
-            fprintf(stderr, "--send needs --peer, --hop, --to and --message\n");
+        if (peer == NULL || to_file == NULL || hop_count == 0u) {
+            fprintf(stderr, "--send/--chat need --peer, --hop and --to\n");
+            return 2;
+        }
+        if (chat) {
+            if (trusted_entry == NULL) {
+                fprintf(stderr, "--chat needs --trusted-entry\n");
+                return 2;
+            }
+            return chat_mode(dir, passphrase, peer, hops, hop_count,
+                             to_file, trusted_entry, name, peer_name,
+                             message, once);
+        }
+        if (message == NULL) {
+            fprintf(stderr, "--send needs --message\n");
             return 2;
         }
         return send_message(dir, passphrase, peer, hops, hop_count, to_file,
