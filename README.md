@@ -124,18 +124,17 @@ storage и защиты от глобального наблюдателя по�
 | `src/client` | клиент, batching, cover, circuit open/send/rekey |
 | `src/circuit` | wire-форматы circuit setup/data/rekey |
 | `src/cover` | планировщик cover-ячеек |
-| `tools` | `junq-node`, `junq-client`, `junqctl` — пока заглушки CLI |
+| `tools` | `junq-node` и `junq-client` (ручное демо); `junqctl` — заглушка |
 | `tests` | unit-тесты и полный loopback E2E |
 | `fuzz` | libFuzzer/standalone цели для парсеров |
 
 ### Чего пока нет
 
-- CLI-демо из 3 сервисных нод и 2 клиентов поверх jnet;
+- GUI/TUI и «одна кнопка» для демо; CLI уже есть, но ручной;
 - blind storage, федерации и offline-доставка;
-- persistent identity и persistent trust/TOFU;
+- persistent identity есть, persistent trust/TOFU — только export/import;
 - группы, вложения, read receipts;
-- защита от глобального наблюдателя по объёму/таймингу;
-- нормальный GUI/TUI.
+- защита от глобального наблюдателя по объёму/таймингу.
 
 План и ограничения — [`docs/16-onion-pow-plan.md`](docs/16-onion-pow-plan.md);
 jnet-сверка — [`docs/15-jnet-gaps.md`](docs/15-jnet-gaps.md).
@@ -208,6 +207,57 @@ ctest --test-dir build --output-on-failure
 `build/junqctl` (на Windows — с `.exe`). Сеть проверяется тестами
 `test_loopback` и `test_jnet_transport` (3 узла A—B—C на loopback TCP).
 Полный onion/circuit сценарий — `test_e2e_onion`.
+
+## Ручное демо через relay
+
+Демо использует один relay (например, VPS) и два клиента: B принимает,
+A отправляет. PoW на relay выключен (`--require-pow 0`), чтобы не
+поднимать beacon; admission проверяется через `--trusted-entry`.
+
+1. Инициализация identities (парольная фраза в env `JUNQ_PASS`):
+
+```sh
+export JUNQ_PASS='change-me'
+junq-node   --init --dir relay --name relay
+junq-node   --init --dir b     --name b
+junq-client --init --dir a     --name a
+```
+
+`junq-node --init` печатает `node_id`, `sign_pk`, `kem_pk` и создаёт
+`junq.pub` (публичный контакт).
+
+2. Relay на VPS:
+
+```sh
+set -a; . ./env; set +a
+junq-node --run --dir relay --listen 45871 --bind-any --name relay
+```
+
+3. B (локально, за NAT): подключается к relay и принимает сообщения.
+
+```sh
+set -a; . ./env; set +a
+junq-node --run --dir b \
+  --peer VPS_IP:45871 \
+  --trusted-entry VPS_NODE_ID:relay/junq.pub \
+  --contact a/junq.pub --name b
+```
+
+4. A отправляет B через relay (2 hop'а):
+
+```sh
+set -a; . ./env; set +a
+junq-client --send --dir a --peer VPS_IP:45871 \
+  --hop VPS_NODE_ID:relay/junq.pub \
+  --hop B_NODE_ID:b/junq.pub \
+  --to b/junq.pub --message "hello" --wait-ms 8000
+```
+
+B печатает `[b] message len=...: hello`. Если A стартовал слишком рано,
+повторите отправку: jnet-сессия ещё не установилась.
+
+Это демо-режим: trust в памяти, без descriptor gossip и beacon. Для
+production нужен `--require-pow 1` и реальный seed.
 
 ## Fuzzing
 

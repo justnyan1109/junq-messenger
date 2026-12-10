@@ -50,7 +50,7 @@ junq_status junq_identity_user_id(const junq_identity *identity,
                   JUNQ_HYBRID_KEM_PUBLIC_SIZE];
 
     if (identity == NULL || out == NULL ||
-        !junq_identity_is_complete(identity)) {
+        !junq_identity_has_public(identity)) {
         return JUNQ_ERR_INVALID;
     }
     memcpy(input, identity->sign_pk, identity->sign_pk_len);
@@ -133,7 +133,7 @@ junq_status junq_envelope_seal(
 
     if (sender == NULL || recipient == NULL || policy == NULL || out == NULL ||
         out_len == NULL || !junq_identity_is_complete(sender) ||
-        !junq_identity_is_complete(recipient) ||
+        !junq_identity_has_public(recipient) ||
         (message == NULL && message_len != 0u) ||
         (type != JUNQ_ENVELOPE_DATA && type != JUNQ_ENVELOPE_RECEIPT &&
          type != JUNQ_ENVELOPE_COVER && type != JUNQ_ENVELOPE_CONTROL)) {
@@ -295,7 +295,7 @@ static junq_status junq_env_open_common(
         return JUNQ_ERR_INVALID;
     }
     if (expected_sender != NULL &&
-        !junq_identity_is_complete(expected_sender)) {
+        !junq_identity_has_public(expected_sender)) {
         return JUNQ_ERR_INVALID;
     }
     if (envelope[JUNQ_ENV_OFF_VERSION] != JUNQ_ENVELOPE_VERSION) {
@@ -380,7 +380,7 @@ static junq_status junq_env_open_common(
         }
     } else {
         for (i = 0u; i < contact_count; i++) {
-            if (!junq_identity_is_complete(&contacts[i])) {
+            if (!junq_identity_has_public(&contacts[i])) {
                 junq_secure_zero(plaintext, sizeof(plaintext));
                 return JUNQ_ERR_INVALID;
             }

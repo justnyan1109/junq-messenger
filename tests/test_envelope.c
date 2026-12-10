@@ -165,6 +165,58 @@ static void test_open_any(void)
     junq_identity_clear(&recipient);
 }
 
+static void test_public_recipient(void)
+{
+    junq_identity sender;
+    junq_identity recipient;
+    junq_identity recipient_pub;
+    junq_identity sender_pub;
+    uint8_t envelope[JUNQ_ENVELOPE_MAX_SIZE];
+    uint8_t opened[64];
+    junq_envelope_info info;
+    size_t envelope_len = 0u;
+    size_t opened_len = 0u;
+    size_t sender_index = 99u;
+    junq_policy policy;
+
+    JUNQ_TEST_CHECK_EQ(junq_identity_generate(&sender), JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_identity_generate(&recipient), JUNQ_OK);
+    recipient_pub = recipient;
+    memset(recipient_pub.kem_sk, 0, sizeof(recipient_pub.kem_sk));
+    recipient_pub.kem_sk_len = 0u;
+    sender_pub = sender;
+    memset(sender_pub.sign_sk, 0, sizeof(sender_pub.sign_sk));
+    sender_pub.sign_sk_len = 0u;
+    memset(sender_pub.kem_sk, 0, sizeof(sender_pub.kem_sk));
+    sender_pub.kem_sk_len = 0u;
+    JUNQ_TEST_CHECK_EQ(junq_identity_has_public(&recipient_pub), 1);
+    JUNQ_TEST_CHECK_EQ(junq_identity_is_complete(&recipient_pub), 0);
+    junq_policy_default(&policy);
+
+    JUNQ_TEST_CHECK_EQ(junq_envelope_seal(
+                           &sender, &recipient_pub, &policy,
+                           JUNQ_ENVELOPE_DATA, 0u,
+                           (const uint8_t *)"public contact", 14u, 1000u,
+                           5000u, NULL, envelope, sizeof(envelope),
+                           &envelope_len),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_envelope_open(
+                           &recipient, &sender_pub, envelope, envelope_len,
+                           2000u, opened, sizeof(opened), &opened_len, &info),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(opened_len, 14u);
+    JUNQ_TEST_CHECK(memcmp(opened, "public contact", 14u) == 0);
+    JUNQ_TEST_CHECK_EQ(junq_envelope_open_any(
+                           &recipient, &sender_pub, 1u, envelope,
+                           envelope_len, 2000u, opened, sizeof(opened),
+                           &opened_len, NULL, &sender_index),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(sender_index, 0u);
+
+    junq_identity_clear(&recipient);
+    junq_identity_clear(&sender);
+}
+
 int main(void)
 {
     junq_policy policy;
@@ -173,6 +225,7 @@ int main(void)
     junq_policy_default(&policy);
     test_profile(&policy, 4u);
     test_open_any();
+    test_public_recipient();
 
     memset(&policy, 0, sizeof(policy));
     policy.onion_kem = JUNQ_KEM_X25519;

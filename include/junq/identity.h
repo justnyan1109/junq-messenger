@@ -35,7 +35,10 @@ junq_status junq_identity_generate(junq_identity *identity);
 /* Zeroizes all key material and lengths. */
 void junq_identity_clear(junq_identity *identity);
 
-/* 1 when both key pairs are present with the expected sizes. */
+/* 1 when both public key pairs are present with the expected sizes. */
+int junq_identity_has_public(const junq_identity *identity);
+
+/* 1 when both key pairs (public and secret) are present. */
 int junq_identity_is_complete(const junq_identity *identity);
 
 junq_status junq_identity_sign(const junq_identity *identity,

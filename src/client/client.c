@@ -157,7 +157,7 @@ junq_status junq_client_send_onion(
     junq_status status;
 
     if (client == NULL || route == NULL || recipient == NULL ||
-        !junq_identity_is_complete(recipient) ||
+        !junq_identity_has_public(recipient) ||
         (message == NULL && message_len != 0u) ||
         message_len > junq_policy_max_message(&client->policy) ||
         route->hop_count == 0u || route->hop_count > JUNQ_ONION_MAX_HOPS ||
@@ -1154,7 +1154,7 @@ junq_status junq_circuit_send(junq_client *client, junq_circuit *circuit,
     if (client == NULL || circuit == NULL || recipient == NULL ||
         !circuit->active || !circuit->ready ||
         now_ms > circuit->expires_ms ||
-        !junq_identity_is_complete(recipient) ||
+        !junq_identity_has_public(recipient) ||
         (message == NULL && message_len != 0u) ||
         message_len > junq_policy_max_message(&circuit->policy)) {
         return JUNQ_ERR_INVALID;

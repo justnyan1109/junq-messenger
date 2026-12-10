@@ -39,14 +39,17 @@ void junq_identity_clear(junq_identity *identity)
     }
 }
 
+int junq_identity_has_public(const junq_identity *identity)
+{
+    return identity != NULL &&
+           identity->sign_pk_len == JUNQ_HYBRID_SIGN_PUBLIC_SIZE &&
+           identity->kem_pk_len == JUNQ_HYBRID_KEM_PUBLIC_SIZE;
+}
+
 int junq_identity_is_complete(const junq_identity *identity)
 {
-    if (identity == NULL) {
-        return 0;
-    }
-    return identity->sign_pk_len == JUNQ_HYBRID_SIGN_PUBLIC_SIZE &&
+    return junq_identity_has_public(identity) &&
            identity->sign_sk_len == JUNQ_HYBRID_SIGN_SECRET_SIZE &&
-           identity->kem_pk_len == JUNQ_HYBRID_KEM_PUBLIC_SIZE &&
            identity->kem_sk_len == JUNQ_HYBRID_KEM_SECRET_SIZE;
 }
 
@@ -70,7 +73,8 @@ junq_status junq_identity_verify(
 const uint8_t *junq_identity_kem_pk_for(const junq_identity *identity,
                                         junq_kem_alg alg, size_t *out_len)
 {
-    if (identity == NULL || out_len == NULL || !junq_identity_is_complete(identity)) {
+    if (identity == NULL || out_len == NULL ||
+        !junq_identity_has_public(identity)) {
         return NULL;
     }
     switch (alg) {
@@ -106,7 +110,8 @@ const uint8_t *junq_identity_kem_sk_for(const junq_identity *identity,
 const uint8_t *junq_identity_sign_pk_for(const junq_identity *identity,
                                          junq_sig_alg alg, size_t *out_len)
 {
-    if (identity == NULL || out_len == NULL || !junq_identity_is_complete(identity)) {
+    if (identity == NULL || out_len == NULL ||
+        !junq_identity_has_public(identity)) {
         return NULL;
     }
     switch (alg) {

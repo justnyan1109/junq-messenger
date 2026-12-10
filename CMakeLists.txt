@@ -26,6 +26,7 @@ add_library(junq_core STATIC
     src/core/policy.c
     src/crypto/junq_crypto.c
     src/crypto/identity.c
+    src/crypto/identity_file.c
     src/onion/envelope.c
     src/onion/cell.c
     src/onion/replay.c
@@ -77,12 +78,20 @@ if(JUNQ_WITH_JNET)
 endif()
 
 if(JUNQ_BUILD_TOOLS)
-    add_executable(junq-node tools/junq_node.c)
+    add_executable(junq-node tools/junq_node.c tools/cli_common.c)
     target_link_libraries(junq-node PRIVATE junq_core)
+    target_include_directories(junq-node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tools)
+    if(JUNQ_WITH_JNET)
+        target_link_libraries(junq-node PRIVATE jnet)
+    endif()
     junq_set_warnings(junq-node)
 
-    add_executable(junq-client tools/junq_client.c)
+    add_executable(junq-client tools/junq_client.c tools/cli_common.c)
     target_link_libraries(junq-client PRIVATE junq_core)
+    target_include_directories(junq-client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tools)
+    if(JUNQ_WITH_JNET)
+        target_link_libraries(junq-client PRIVATE jnet)
+    endif()
     junq_set_warnings(junq-client)
 
     add_executable(junqctl tools/junqctl.c)
@@ -107,6 +116,7 @@ if(JUNQ_BUILD_TESTS)
         tests/test_loopback.c
         tests/test_crypto.c
         tests/test_identity.c
+        tests/test_identity_file.c
         tests/test_envelope.c
         tests/test_cell.c
         tests/test_replay.c
