@@ -96,6 +96,75 @@ static void test_profile(const junq_policy *policy, size_t payload_cap)
     junq_identity_clear(&sender);
 }
 
+static void test_open_any(void)
+{
+    junq_identity recipient;
+    junq_identity sender1;
+    junq_identity sender2;
+    junq_identity contacts[2];
+    uint8_t envelope[JUNQ_ENVELOPE_MAX_SIZE];
+    uint8_t opened[256];
+    junq_envelope_info info;
+    size_t envelope_len = 0u;
+    size_t opened_len = 0u;
+    size_t sender_index = 99u;
+    junq_policy policy;
+
+    JUNQ_TEST_CHECK_EQ(junq_identity_generate(&recipient), JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_identity_generate(&sender1), JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_identity_generate(&sender2), JUNQ_OK);
+    contacts[0] = sender1;
+    contacts[1] = sender2;
+    junq_policy_default(&policy);
+
+    JUNQ_TEST_CHECK_EQ(junq_envelope_seal(
+                           &sender2, &recipient, &policy,
+                           JUNQ_ENVELOPE_DATA, 0u,
+                           (const uint8_t *)"sealed sender", 13u, 1000u,
+                           5000u, NULL, envelope, sizeof(envelope),
+                           &envelope_len),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_envelope_open_any(
+                           &recipient, contacts, 2u, envelope, envelope_len,
+                           2000u, opened, sizeof(opened), &opened_len, &info,
+                           &sender_index),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(sender_index, 1u);
+    JUNQ_TEST_CHECK_EQ(opened_len, 13u);
+    JUNQ_TEST_CHECK(memcmp(opened, "sealed sender", 13u) == 0);
+    JUNQ_TEST_CHECK_EQ(info.type, JUNQ_ENVELOPE_DATA);
+
+    sender_index = 99u;
+    JUNQ_TEST_CHECK_EQ(junq_envelope_open_any(
+                           &recipient, contacts, 1u, envelope, envelope_len,
+                           2000u, opened, sizeof(opened), &opened_len, NULL,
+                           &sender_index),
+                       JUNQ_ERR_NOT_FOUND);
+    JUNQ_TEST_CHECK_EQ(sender_index, 99u);
+    JUNQ_TEST_CHECK_EQ(junq_envelope_open_any(
+                           &recipient, contacts, 0u, envelope, envelope_len,
+                           2000u, opened, sizeof(opened), &opened_len, NULL,
+                           NULL),
+                       JUNQ_ERR_NOT_FOUND);
+    JUNQ_TEST_CHECK_EQ(junq_envelope_open_any(
+                           &recipient, contacts, JUNQ_ENVELOPE_TRIAL_MAX + 1u,
+                           envelope, envelope_len, 2000u, opened,
+                           sizeof(opened), &opened_len, NULL, NULL),
+                       JUNQ_ERR_LIMIT);
+    JUNQ_TEST_CHECK_EQ(junq_envelope_open_any(
+                           &recipient, contacts, 2u, envelope, envelope_len,
+                           2000u, opened, 4u, &opened_len, NULL, NULL),
+                       JUNQ_ERR_LIMIT);
+    JUNQ_TEST_CHECK_EQ(junq_envelope_open_any(
+                           NULL, contacts, 2u, envelope, envelope_len, 2000u,
+                           opened, sizeof(opened), &opened_len, NULL, NULL),
+                       JUNQ_ERR_INVALID);
+
+    junq_identity_clear(&sender2);
+    junq_identity_clear(&sender1);
+    junq_identity_clear(&recipient);
+}
+
 int main(void)
 {
     junq_policy policy;
@@ -103,6 +172,7 @@ int main(void)
     JUNQ_TEST_CHECK_EQ(junq_crypto_init(), JUNQ_OK);
     junq_policy_default(&policy);
     test_profile(&policy, 4u);
+    test_open_any();
 
     memset(&policy, 0, sizeof(policy));
     policy.onion_kem = JUNQ_KEM_X25519;

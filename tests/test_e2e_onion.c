@@ -95,11 +95,13 @@ static void on_ack_envelope(void *ctx, const junq_node_id *prev_hop,
 typedef struct recipient_ctx_t {
     junq_identity recipient;
     junq_identity sender;
+    junq_identity decoy;
     unsigned count;
     junq_status last_status;
     uint8_t data[256];
     size_t len;
     junq_node_id prev_hop;
+    size_t last_sender_index;
 } recipient_ctx_t;
 
 static junq_node_id make_id(uint8_t tag)
@@ -164,16 +166,26 @@ static void on_recipient(void *ctx, const junq_node_id *prev_hop,
                          const uint8_t *envelope, size_t len, uint64_t now_ms)
 {
     recipient_ctx_t *recipient = (recipient_ctx_t *)ctx;
+    junq_identity contacts[2];
+    size_t sender_index = 0u;
     size_t out_len = 0u;
 
     if (prev_hop == NULL || envelope == NULL || len == 0u) {
         recipient->last_status = JUNQ_ERR_INVALID;
         return;
     }
-    recipient->last_status = junq_envelope_open(
-        &recipient->recipient, &recipient->sender, envelope, len, now_ms,
-        recipient->data, sizeof(recipient->data), &out_len, NULL);
+    contacts[0] = recipient->decoy;
+    contacts[1] = recipient->sender;
+    recipient->last_status = junq_envelope_open_any(
+        &recipient->recipient, contacts, 2u, envelope, len, now_ms,
+        recipient->data, sizeof(recipient->data), &out_len, NULL,
+        &sender_index);
     if (recipient->last_status == JUNQ_OK) {
+        recipient->last_sender_index = sender_index;
+        if (sender_index != 1u) {
+            recipient->last_status = JUNQ_ERR_CRYPTO;
+            return;
+        }
         recipient->count++;
         recipient->len = out_len;
         recipient->prev_hop = *prev_hop;
@@ -289,6 +301,8 @@ int main(void)
         seed.beacons[i] = beacons[i];
     }
     JUNQ_TEST_CHECK_EQ(junq_identity_generate(&recipient), JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_identity_generate(&recipient_ctx.decoy),
+                       JUNQ_OK);
     recipient_ctx.recipient = recipient;
     recipient_ctx.sender = identities[IDX_A];
     circuit_ready.final_hop = ids[IDX_R3];
@@ -536,6 +550,7 @@ int main(void)
     pump_until(&seed, 2500u, &recipient_ctx.count, 1u, 200u);
     JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 1u);
     JUNQ_TEST_CHECK_EQ(recipient_ctx.last_status, JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(recipient_ctx.last_sender_index, 1u);
     JUNQ_TEST_CHECK_EQ(recipient_ctx.len, sizeof(message) - 1u);
     JUNQ_TEST_CHECK(memcmp(recipient_ctx.data, message,
                            sizeof(message) - 1u) == 0);

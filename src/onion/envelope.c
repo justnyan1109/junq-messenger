@@ -345,3 +345,42 @@ junq_status junq_envelope_open(
     junq_secure_zero(plaintext, sizeof(plaintext));
     return JUNQ_OK;
 }
+
+junq_status junq_envelope_open_any(
+    const junq_identity *recipient, const junq_identity *contacts,
+    size_t contact_count, const uint8_t *envelope, size_t envelope_len,
+    uint64_t now_ms, uint8_t *out_message, size_t cap, size_t *out_len,
+    junq_envelope_info *out_info, size_t *out_sender_index)
+{
+    size_t i;
+
+    if (recipient == NULL || envelope == NULL || out_len == NULL ||
+        (contacts == NULL && contact_count != 0u) ||
+        (out_message == NULL && cap != 0u) ||
+        !junq_identity_is_complete(recipient)) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (contact_count > JUNQ_ENVELOPE_TRIAL_MAX) {
+        return JUNQ_ERR_LIMIT;
+    }
+    for (i = 0u; i < contact_count; i++) {
+        junq_status status;
+
+        if (!junq_identity_is_complete(&contacts[i])) {
+            return JUNQ_ERR_INVALID;
+        }
+        status = junq_envelope_open(recipient, &contacts[i], envelope,
+                                    envelope_len, now_ms, out_message, cap,
+                                    out_len, out_info);
+        if (status == JUNQ_OK) {
+            if (out_sender_index != NULL) {
+                *out_sender_index = i;
+            }
+            return JUNQ_OK;
+        }
+        if (status != JUNQ_ERR_CRYPTO) {
+            return status;
+        }
+    }
+    return JUNQ_ERR_NOT_FOUND;
+}

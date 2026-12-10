@@ -50,6 +50,8 @@ jnet даёт:
 - постквантовая identity: Ed25519+ML-DSA-65 и X25519+ML-KEM-768;
 - envelope 10705 B: hybrid KEM, ChaCha20-Poly1305, hybrid подпись, padding;
   sender/recipient id не входят в открытый заголовок (v2);
+- sealed sender: `junq_envelope_open_any` подбирает отправителя по подписи
+  среди контактов (до 64);
 - ячейка 16384 B, replay-окно, 3-hop onion с hybrid KEM на каждом слое;
 - минимальный seed-генератор: commit/reveal, эпохи, порог, fallback;
 - оплата маршрута: один Argon2id-тикет на 3-hop маршрут (params 0 для
@@ -196,9 +198,9 @@ cmake --build build-fuzz
   запись остаются на стороне приложения. Sybil/staking/глобальная
   репутация пока не решены. Роли в descriptor self-asserted.
 - Static `trusted_entry` остаётся fallback-конфигом.
-- Envelope v2 скрывает sender/recipient id из открытого заголовка, но
-  `junq_envelope_open` всё ещё требует ожидаемый sender identity; trial
-  decryption по списку контактов (sealed sender) пока нет.
+- Envelope v2 скрывает sender/recipient id из открытого заголовка;
+  sealed sender работает через `junq_envelope_open_any`, но подбор
+  линейный по списку контактов (до 64) и не кэширует результат.
 - Circuit живёт 60 s; close есть. `junq_circuit_rekey` вращает per-hop
   ключи без нового PoW; каждый hop возвращает onion ACK, клиент
   переключает ключи после ACK от всех hop. `junq_circuit_tick` делает

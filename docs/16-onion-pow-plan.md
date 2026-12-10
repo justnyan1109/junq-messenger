@@ -311,10 +311,10 @@ signature     3373   Ed25519 sig || ML-DSA-65 sig
 - AAD = envelope header before payload (1172 bytes).
 - Envelope v2 **не содержит** `sender_user`/`recipient_user` в открытом
   заголовке: relay и финальный service видят только KEM ct, nonce и
-  подпись. Получатель передаёт ожидаемый sender identity в
-  `junq_envelope_open`, который проверяет подпись ключом этого контакта;
-  sender/recipient id наружу не утекают. Trial-decryption по контактам
-  (sealed sender без ожидаемого sender) — следующий шаг.
+  подпись. Получатель может открыть конверт через
+  `junq_envelope_open_any`: перебирает контакты, проверяет подпись
+  каждым ключом и возвращает индекс совпавшего отправителя. До KEM
+  decaps/AEAD доходит только совпавший контакт.
 - Plaintext внутри payload:
 
 ```text
@@ -497,7 +497,8 @@ handshake, а сообщения защищать симметричным MAC.
   cover/batching/фиксированные интервалы. Сейчас этого нет.
 - Sender/recipient id больше не входят в открытый envelope; остаются
   transport-источник на первом relay и destination service на финальном.
-  Sealed sender с trial decryption по контактам — следующий шаг.
+  Sealed sender реализован через trial decryption
+  (`junq_envelope_open_any`, до 64 контактов).
 
 ### Политика: независимые оси (реализовано)
 
@@ -631,7 +632,7 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 
 Дальше:
 
-1. Sealed sender: trial decryption по контактам без ожидаемого sender.
+1. Оптимизация sealed-sender подбора (кэш/подсказки) для больших списков.
 2. Более сильная неотличимость объёма/тайминга и метрики по hop'ам.
 3. Расширение fuzz-corpus и запуск дольше 60 s по расписанию.
 
