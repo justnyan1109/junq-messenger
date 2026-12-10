@@ -625,23 +625,53 @@ fail:
     return status;
 }
 
+static uint64_t junq_client_reopen_backoff(uint32_t attempts)
+{
+    uint64_t backoff = JUNQ_CIRCUIT_REOPEN_BACKOFF_MS;
+
+    while (attempts > 1u && backoff < JUNQ_CIRCUIT_REOPEN_BACKOFF_MAX_MS) {
+        backoff = (backoff > JUNQ_CIRCUIT_REOPEN_BACKOFF_MAX_MS / 2u)
+                      ? JUNQ_CIRCUIT_REOPEN_BACKOFF_MAX_MS
+                      : backoff * 2u;
+        attempts--;
+    }
+    return backoff;
+}
+
 static junq_status junq_client_circuit_reopen(junq_client *client,
                                               junq_circuit *circuit,
                                               uint64_t now_ms)
 {
-    junq_circuit backup = *circuit;
-    junq_onion_route route = circuit->route;
-    int auto_reopen = circuit->auto_reopen;
+    junq_circuit backup;
+    junq_onion_route route;
+    int auto_reopen;
     junq_status status;
 
+    if (now_ms < circuit->next_reopen_ms) {
+        return JUNQ_OK;
+    }
+    backup = *circuit;
+    route = circuit->route;
+    auto_reopen = circuit->auto_reopen;
     status = junq_circuit_open(client, &route, now_ms, circuit);
     if (status != JUNQ_OK) {
+        uint32_t attempts = backup.reopen_attempts + 1u;
+        uint64_t backoff = junq_client_reopen_backoff(attempts);
+
         *circuit = backup;
+        circuit->reopen_attempts = attempts;
+        circuit->next_reopen_ms =
+            (backoff > UINT64_MAX - now_ms) ? UINT64_MAX
+                                            : now_ms + backoff;
         junq_secure_zero(&backup, sizeof(backup));
+        client->stats.reopen_failures++;
         return status;
     }
     junq_secure_zero(&backup, sizeof(backup));
     circuit->auto_reopen = auto_reopen;
+    circuit->reopen_attempts = 0u;
+    circuit->next_reopen_ms = 0u;
+    client->stats.reopens++;
     return JUNQ_OK;
 }
 

@@ -612,8 +612,10 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
   onion, поэтому переключение не зависит от порядка доставки. Потеря
   ACK лечится retry; при `junq_circuit_set_auto_reopen(1)` исчерпание
   retry или истечение срока автоматически открывает новый circuit на том
-  же route (платит один новый ticket); без этого клиент остаётся на
-  старых ключах до grace-окна;
+  же route (платит один новый ticket). Неудачные reopen идут с
+  экспоненциальным backoff (2 s … 60 s), счётчики —
+  `junq_client_stats.reopens/reopen_failures`; без auto_reopen клиент
+  остаётся на старых ключах до grace-окна;
 - circuit cover неотличим от DATA на relay, но глобальный наблюдатель всё
   ещё видит объём/тайминг.
 
@@ -622,8 +624,7 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 1. Более сильная неотличимость объёма/тайминга и sender/recipient
    metadata.
 2. CI-прогон fuzz-целей и corpus.
-3. Метрики/backoff для auto-reopen (сейчас каждый reopen платит ticket
-   сразу).
+3. Метрики/таймауты ожидания нового `CIRCUIT_READY` после reopen.
 
 ## 11. Acceptance
 

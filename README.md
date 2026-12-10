@@ -67,7 +67,7 @@ jnet даёт:
   по `circuit_id` без per-cell KEM/PoW; cover на circuit неотличим от DATA
   на relay; есть onion-native `CIRCUIT_READY` ACK, close, signed hop
   admission и per-hop rekey без нового PoW с ACK от каждого hop,
-  retry, таймером и auto-reopen;
+  retry, таймером и auto-reopen с backoff/метриками;
 - service descriptors: self-signed node/roles/sign/kem, direct + forwarded
   gossip по control-каналу, peer allow-list из конфига, dynamic
   TOFU/score trust с отзывом, export/import и ручным pin/revoke, кэш и
@@ -195,7 +195,8 @@ cmake --build build-fuzz
   переключает ключи после ACK от всех hop. `junq_circuit_tick` делает
   retry, плановую ротацию и (при `junq_circuit_set_auto_reopen(1)`)
   переоткрывает circuit после неудачного rekey/истечения с новым
-  ticket.
+  ticket. Неудачные reopen используют backoff 2–60 s; счётчики в
+  `junq_client_stats`.
 - При `cover_enabled` batching держит `batch_max <= batch_min`, чтобы за
   tick уходило ровно `batch_min` ячеек без всплесков от real-трафика.
 - Публичный cover-шум смешивается в entropy pool beacon'а, но security

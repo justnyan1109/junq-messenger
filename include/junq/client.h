@@ -21,6 +21,8 @@ typedef struct junq_client_stats {
     uint64_t sent;
     uint64_t dropped;
     uint64_t cover_sent;
+    uint64_t reopens;
+    uint64_t reopen_failures;
 } junq_client_stats;
 
 typedef struct junq_client_config {

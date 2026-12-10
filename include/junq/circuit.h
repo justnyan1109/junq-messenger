@@ -22,6 +22,8 @@ extern "C" {
 #define JUNQ_CIRCUIT_REKEY_RETRY_MS 1000u
 #define JUNQ_CIRCUIT_REKEY_MAX_RETRIES 2u
 #define JUNQ_CIRCUIT_REKEY_ACK_SIZE (JUNQ_CIRCUIT_ID_SIZE + 8u + 1u)
+#define JUNQ_CIRCUIT_REOPEN_BACKOFF_MS 2000u
+#define JUNQ_CIRCUIT_REOPEN_BACKOFF_MAX_MS 60000u
 
 typedef struct junq_circuit_rekey_state {
     uint8_t cell_id[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_CELL_ID_SIZE];
@@ -46,7 +48,9 @@ typedef struct junq_circuit {
     uint64_t expires_ms;
     uint64_t next_seq;
     uint64_t next_rekey_ms;
+    uint64_t next_reopen_ms;
     uint32_t key_generation;
+    uint32_t reopen_attempts;
     int active;
     int ready;
     int auto_reopen;

@@ -891,13 +891,57 @@ int main(void)
             JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 11u);
         }
 
-        JUNQ_TEST_CHECK_EQ(junq_circuit_close(client, &circuit, 34700u),
+        /* Failed reopen applies exponential backoff and is counted. */
+        {
+            junq_onion_route saved = circuit.route;
+            const junq_client_stats *stats = junq_client_stats_get(client);
+            uint64_t backoff_at;
+
+            JUNQ_TEST_CHECK(stats != NULL);
+            JUNQ_TEST_CHECK_EQ(junq_circuit_rekey(client, &circuit, 34650u),
+                               JUNQ_OK);
+            circuit.rekey.retries = JUNQ_CIRCUIT_REKEY_MAX_RETRIES;
+            circuit.rekey.deadline_ms = 34650u;
+            circuit.route.hops[0].kem_pk_len = 0u;
+            JUNQ_TEST_CHECK_EQ(junq_circuit_tick(client, &circuit, 34650u),
+                               JUNQ_ERR_INVALID);
+            JUNQ_TEST_CHECK_EQ(circuit.reopen_attempts, 1u);
+            JUNQ_TEST_CHECK_EQ(
+                circuit.next_reopen_ms,
+                34650u + JUNQ_CIRCUIT_REOPEN_BACKOFF_MS);
+            JUNQ_TEST_CHECK(stats != NULL && stats->reopen_failures >= 1u);
+
+            circuit.route = saved;
+            circuit.expires_ms = 34600u;
+            JUNQ_TEST_CHECK_EQ(junq_circuit_tick(client, &circuit, 34650u),
+                               JUNQ_OK);
+            JUNQ_TEST_CHECK_EQ(circuit.reopen_attempts, 1u);
+
+            backoff_at = circuit.next_reopen_ms;
+            JUNQ_TEST_CHECK_EQ(junq_circuit_tick(client, &circuit,
+                                                 backoff_at),
+                               JUNQ_OK);
+            JUNQ_TEST_CHECK_EQ(circuit.reopen_attempts, 0u);
+            JUNQ_TEST_CHECK_EQ(circuit.ready, 0);
+            pump_rounds(&seed, backoff_at, 50u);
+            JUNQ_TEST_CHECK_EQ(circuit.ready, 1);
+            JUNQ_TEST_CHECK(stats != NULL && stats->reopens >= 2u);
+            JUNQ_TEST_CHECK_EQ(junq_circuit_send(
+                                   client, &circuit, &recipient,
+                                   (const uint8_t *)batch_message,
+                                   sizeof(batch_message) - 1u, backoff_at),
+                               JUNQ_OK);
+            pump_until(&seed, backoff_at, &recipient_ctx.count, 12u, 200u);
+            JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 12u);
+        }
+
+        JUNQ_TEST_CHECK_EQ(junq_circuit_close(client, &circuit, 36700u),
                            JUNQ_OK);
-        pump_rounds(&seed, 34700u, 50u);
+        pump_rounds(&seed, 36700u, 50u);
         JUNQ_TEST_CHECK_EQ(junq_circuit_send(
                                client, &circuit, &recipient,
                                (const uint8_t *)batch_message,
-                               sizeof(batch_message) - 1u, 34700u),
+                               sizeof(batch_message) - 1u, 36700u),
                            JUNQ_ERR_INVALID);
         {
             const junq_service_stats *r1 =
