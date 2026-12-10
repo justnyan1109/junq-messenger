@@ -167,6 +167,11 @@ cmake --build build-fuzz
 Цели: `fuzz_config`, `fuzz_cell`, `fuzz_envelope`, `fuzz_descriptor`,
 `fuzz_circuit`, `fuzz_trust`, `fuzz_onion`.
 
+Начальный corpus генерируется `bash scripts/make_fuzz_corpus.sh` (каталог
+`fuzz/corpus/` в git не входит). GitHub Actions workflow `fuzz.yml`
+собирает OpenSSL 3.5.5 и clang libFuzzer и гоняет каждую цель по 60 s;
+артефакты падений выгружаются в `fuzz-artifacts`.
+
 ## Ограничения
 
 - Приоритет v0: hybrid PQ на jnet-линках и hybrid PQ для содержимого

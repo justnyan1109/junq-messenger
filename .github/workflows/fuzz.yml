@@ -1,0 +1,82 @@
+name: fuzz
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      OPENSSL_ROOT_DIR: ${{ github.workspace }}/openssl
+      OPENSSL_MODULES: ${{ github.workspace }}/openssl/lib/ossl-modules
+      LD_LIBRARY_PATH: ${{ github.workspace }}/openssl/lib
+      PKG_CONFIG_PATH: ${{ github.workspace }}/openssl/lib/pkgconfig
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Cache OpenSSL
+        id: cache-openssl
+        uses: actions/cache@v4
+        with:
+          path: openssl
+          key: openssl-3.5.5-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build OpenSSL 3.5.5
+        if: steps.cache-openssl.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSLO https://github.com/openssl/openssl/releases/download/openssl-3.5.5/openssl-3.5.5.tar.gz
+          tar xzf openssl-3.5.5.tar.gz
+          cd openssl-3.5.5
+          ./Configure --prefix="$GITHUB_WORKSPACE/openssl" --libdir=lib \
+            --openssldir="$GITHUB_WORKSPACE/openssl/ssl" no-tests no-docs
+          make -j"$(nproc)"
+          make install_sw install_ssldirs
+
+      - name: Configure fuzzers
+        run: |
+          cmake -S . -B build-fuzz -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/openssl" \
+            -DJUNQ_BUILD_FUZZERS=ON \
+            -DJUNQ_BUILD_TESTS=OFF \
+            -DJUNQ_BUILD_TOOLS=OFF
+
+      - name: Build fuzzers
+        run: cmake --build build-fuzz
+
+      - name: Write corpus
+        run: bash scripts/make_fuzz_corpus.sh
+
+      - name: Run fuzzers
+        run: |
+          set -euo pipefail
+          mkdir -p build-fuzz/artifacts
+          for target in fuzz_config fuzz_cell fuzz_envelope fuzz_descriptor \
+                        fuzz_circuit fuzz_trust fuzz_onion; do
+            echo "::group::$target"
+            ./build-fuzz/"$target" \
+              -max_total_time=60 \
+              -rss_limit_mb=2048 \
+              -print_final_stats=1 \
+              -artifact_prefix=build-fuzz/artifacts/"$target"- \
+              fuzz/corpus/"$target"
+            echo "::endgroup::"
+          done
+
+      - name: Upload artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: build-fuzz/artifacts/
+          if-no-files-found: ignore

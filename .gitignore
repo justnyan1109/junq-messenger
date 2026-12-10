@@ -10,3 +10,4 @@ build-*/
 *.dSYM/
 .cache/
 compile_commands.json
+fuzz/corpus/
