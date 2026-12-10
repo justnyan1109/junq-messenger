@@ -58,8 +58,9 @@ token, persistent identity, fuzz, cover/batching.
 - Первый relay видит отправителя и время отправки.
 - Финальный relay знает, что он финальный, и видит destination service.
 - `cipher_len` ячейки убывает с каждым слоем: глубина onion видна.
-- Заголовок envelope (`sender_user`, `recipient_user`) виден финальному
-  relay; это хеши, но метаданные.
+- Envelope v2 не содержит `sender_user`/`recipient_user` в открытом
+  заголовке; финальный relay видит только opaque KEM ct/nonce/подпись.
+  Первый relay по-прежнему знает transport-источник.
 - Глобальный наблюдатель не покрыт.
 - Нет circuit handshake и нет постоянного per-route circuit. jnet держит
   постоянные TCP-линки, но onion-ячейки идут как датаграммы по `next_hop`.
@@ -87,7 +88,7 @@ token, persistent identity, fuzz, cover/batching.
 - Нет double ratchet: компрометация статического hybrid KEM-ключа
   получателя раскрывает старые сообщения.
 - Ячейка 16 KiB, а не 4 KiB: hybrid KEM ciphertext (1120 B) и hybrid
-  envelope (10767 B) не помещаются в 4 KiB.
+  envelope (10705 B) не помещаются в 4 KiB.
 
 ## 3. Argon2id: расчёт сложности
 
@@ -290,10 +291,10 @@ padding        случайные байты до cipher_len - 16
 
 ```text
 version          1
+kem              1
+sig              1
 type             1   DATA=1, RECEIPT=2, COVER=3, CONTROL=4
 flags            2
-sender_user     32   SHA256(Ed25519 pk || ML-DSA pk)
-recipient_user  32   SHA256(X25519 pk || ML-KEM pk)
 message_id      16
 created_at_ms    8
 expires_at_ms    8
@@ -304,13 +305,16 @@ payload       6160   6144 plaintext + 16 tag
 signature     3373   Ed25519 sig || ML-DSA-65 sig
 ```
 
-Итого `JUNQ_ENVELOPE_SIZE = 1234 + 6160 + 3373 = 10767` байт.
+Итого `JUNQ_ENVELOPE_SIZE = 1172 + 6160 + 3373 = 10705` байт.
 
 - E2E: hybrid KEM shared secret → HKDF-SHA256 → ChaCha20-Poly1305.
-- AAD = envelope header before payload (1234 bytes).
-- `sender_user`/`recipient_user` — 32-байтовые id, полные ключи лежат в
-  contact-файле. `junq_envelope_open` принимает полный sender public key и
-  проверяет, что его хеш совпадает с `sender_user`.
+- AAD = envelope header before payload (1172 bytes).
+- Envelope v2 **не содержит** `sender_user`/`recipient_user` в открытом
+  заголовке: relay и финальный service видят только KEM ct, nonce и
+  подпись. Получатель передаёт ожидаемый sender identity в
+  `junq_envelope_open`, который проверяет подпись ключом этого контакта;
+  sender/recipient id наружу не утекают. Trial-decryption по контактам
+  (sealed sender без ожидаемого sender) — следующий шаг.
 - Plaintext внутри payload:
 
 ```text
@@ -331,7 +335,7 @@ padding    random до JUNQ_ENVELOPE_PLAINTEXT_SIZE
 | Параметр | Значение |
 |---|---|
 | Максимум сообщения | **6142 байта** |
-| Envelope | 10767 байт |
+| Envelope | 10705 байт |
 | Ячейка | 16384 байт |
 | Hop'ов в onion | 3 |
 | Трафик на сообщение | ~48 KiB (3 × 16 KiB) |
@@ -491,8 +495,9 @@ handshake, а сообщения защищать симметричным MAC.
   трафика, но не default и не замена E2E PQ.
 - Глобального наблюдателя нельзя победить одной криптографией: нужны
   cover/batching/фиксированные интервалы. Сейчас этого нет.
-- Sender/recipient metadata (хеши в envelope, первый/финальный relay) —
-  известное ограничение; решаем после cover/circuit.
+- Sender/recipient id больше не входят в открытый envelope; остаются
+  transport-источник на первом relay и destination service на финальном.
+  Sealed sender с trial decryption по контактам — следующий шаг.
 
 ### Политика: независимые оси (реализовано)
 
@@ -626,9 +631,8 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 
 Дальше:
 
-1. Более сильная неотличимость объёма/тайминга и sender/recipient
-   metadata.
-2. Метрики по hop'ам и профилирование стоимости PoW/rekey.
+1. Sealed sender: trial decryption по контактам без ожидаемого sender.
+2. Более сильная неотличимость объёма/тайминга и метрики по hop'ам.
 3. Расширение fuzz-corpus и запуск дольше 60 s по расписанию.
 
 ## 11. Acceptance

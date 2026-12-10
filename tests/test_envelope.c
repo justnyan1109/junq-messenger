@@ -53,7 +53,7 @@ static void test_profile(const junq_policy *policy, size_t payload_cap)
     JUNQ_TEST_CHECK_EQ(junq_envelope_open(
                            &stranger, &sender, envelope, envelope_len, 2000u,
                            opened, sizeof(opened), &opened_len, NULL),
-                       JUNQ_ERR_INVALID);
+                       JUNQ_ERR_CRYPTO);
     JUNQ_TEST_CHECK_EQ(junq_envelope_open(
                            &recipient, &stranger, envelope, envelope_len,
                            2000u, opened, sizeof(opened), &opened_len, NULL),

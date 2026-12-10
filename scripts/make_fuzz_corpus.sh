@@ -29,7 +29,7 @@ printf 'JRPT1\nnot-a-line\n' > "$corpus/fuzz_trust/bad.txt"
     > "$corpus/fuzz_circuit/data.bin"
 { printf 'JRK1'; head -c 64 /dev/zero; } \
     > "$corpus/fuzz_circuit/rekey.bin"
-{ printf '\x01\x01\x02\x01\x00\x00'; head -c 1018 /dev/zero; } \
+{ printf '\x02\x01\x02\x01\x00\x00'; head -c 2042 /dev/zero; } \
     > "$corpus/fuzz_envelope/zero.env"
 { printf 'JCL1'; head -c 4092 /dev/zero; } \
     > "$corpus/fuzz_onion/zero.cell"

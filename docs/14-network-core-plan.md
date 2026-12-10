@@ -176,9 +176,9 @@ typedef struct junq_transport_ops {
 - Padding — случайные байты; реальная длина и тип только в шифрованном слое.
 - Replay-окно по `cell_id` на каждом relay; TTL уменьшается на hop,
   `TTL=0` → drop + метрика.
-- Envelope: version, type, flags, sender_user[32] (hash hybrid sign pk),
-  recipient_user[32] (hash hybrid KEM pk), message_id[16], created_at,
-  expires_at, kem_ct[1120], nonce, payload, hybrid signature.
+- Envelope: version, type, flags, message_id[16], created_at,
+  expires_at, kem_ct[1120], nonce, payload, hybrid signature. Sender и
+  recipient id в открытом заголовке отсутствуют (v2).
 - Onion: 3 hop, stateless; X25519+ML-KEM-768 → HKDF-SHA256 →
   ChaCha20-Poly1305; Ed25519+ML-DSA-65 подпись; доменное разделение на
   каждый слой; constant-time MAC; zeroize.

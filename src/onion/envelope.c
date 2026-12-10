@@ -7,12 +7,10 @@
 #define JUNQ_ENV_OFF_SIG 2u
 #define JUNQ_ENV_OFF_TYPE 3u
 #define JUNQ_ENV_OFF_FLAGS 4u
-#define JUNQ_ENV_OFF_SENDER 6u
-#define JUNQ_ENV_OFF_RECIPIENT 38u
-#define JUNQ_ENV_OFF_MESSAGE_ID 70u
-#define JUNQ_ENV_OFF_CREATED 86u
-#define JUNQ_ENV_OFF_EXPIRES 94u
-#define JUNQ_ENV_OFF_KEM_CT 102u
+#define JUNQ_ENV_OFF_MESSAGE_ID 6u
+#define JUNQ_ENV_OFF_CREATED 22u
+#define JUNQ_ENV_OFF_EXPIRES 30u
+#define JUNQ_ENV_OFF_KEM_CT 38u
 
 static void junq_env_wr16(uint8_t *out, uint16_t value)
 {
@@ -89,8 +87,6 @@ junq_status junq_envelope_seal(
     uint8_t plaintext[JUNQ_ENVELOPE_MAX_PLAINTEXT];
     uint8_t shared[JUNQ_KEY_SIZE];
     uint8_t key[JUNQ_KEY_SIZE];
-    uint8_t sender_id[JUNQ_HASH_SIZE];
-    uint8_t recipient_id[JUNQ_HASH_SIZE];
     const uint8_t *recipient_pk;
     const uint8_t *sender_sk;
     size_t recipient_pk_len = 0u;
@@ -163,15 +159,6 @@ junq_status junq_envelope_seal(
     out[JUNQ_ENV_OFF_SIG] = (uint8_t)policy->e2e_sig;
     out[JUNQ_ENV_OFF_TYPE] = (uint8_t)type;
     junq_env_wr16(out + JUNQ_ENV_OFF_FLAGS, flags);
-    status = junq_identity_user_id(sender, sender_id);
-    if (status == JUNQ_OK) {
-        status = junq_identity_user_id(recipient, recipient_id);
-    }
-    if (status != JUNQ_OK) {
-        return status;
-    }
-    memcpy(out + JUNQ_ENV_OFF_SENDER, sender_id, sizeof(sender_id));
-    memcpy(out + JUNQ_ENV_OFF_RECIPIENT, recipient_id, sizeof(recipient_id));
     if (message_id != NULL) {
         memcpy(out + JUNQ_ENV_OFF_MESSAGE_ID, message_id,
                JUNQ_MESSAGE_ID_SIZE);
@@ -237,7 +224,6 @@ junq_status junq_envelope_open(
     uint8_t plaintext[JUNQ_ENVELOPE_MAX_PLAINTEXT];
     uint8_t shared[JUNQ_KEY_SIZE];
     uint8_t key[JUNQ_KEY_SIZE];
-    uint8_t expected_id[JUNQ_HASH_SIZE];
     const uint8_t *recipient_sk;
     const uint8_t *sender_pk;
     size_t recipient_sk_len = 0u;
@@ -286,18 +272,6 @@ junq_status junq_envelope_open(
         return JUNQ_ERR_INVALID;
     }
 
-    status = junq_identity_user_id(recipient, expected_id);
-    if (status != JUNQ_OK ||
-        !junq_ct_equal(expected_id, envelope + JUNQ_ENV_OFF_RECIPIENT,
-                       JUNQ_HASH_SIZE)) {
-        return (status != JUNQ_OK) ? status : JUNQ_ERR_INVALID;
-    }
-    status = junq_identity_user_id(sender, expected_id);
-    if (status != JUNQ_OK ||
-        !junq_ct_equal(expected_id, envelope + JUNQ_ENV_OFF_SENDER,
-                       JUNQ_HASH_SIZE)) {
-        return (status != JUNQ_OK) ? status : JUNQ_ERR_CRYPTO;
-    }
     if (junq_env_rd64(envelope + JUNQ_ENV_OFF_EXPIRES) != 0u &&
         now_ms >= junq_env_rd64(envelope + JUNQ_ENV_OFF_EXPIRES)) {
         return JUNQ_ERR_TTL;
@@ -361,10 +335,6 @@ junq_status junq_envelope_open(
         out_info->kem_alg = kem_alg;
         out_info->sig_alg = sig_alg;
         out_info->flags = junq_env_rd16(envelope + JUNQ_ENV_OFF_FLAGS);
-        memcpy(out_info->sender_user, envelope + JUNQ_ENV_OFF_SENDER,
-               JUNQ_HASH_SIZE);
-        memcpy(out_info->recipient_user, envelope + JUNQ_ENV_OFF_RECIPIENT,
-               JUNQ_HASH_SIZE);
         memcpy(out_info->message_id, envelope + JUNQ_ENV_OFF_MESSAGE_ID,
                JUNQ_MESSAGE_ID_SIZE);
         out_info->created_at_ms = junq_env_rd64(envelope +

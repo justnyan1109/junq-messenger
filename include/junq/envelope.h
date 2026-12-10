@@ -14,8 +14,8 @@ extern "C" {
 #endif
 
 #define JUNQ_MESSAGE_ID_SIZE 16u
-#define JUNQ_ENVELOPE_VERSION 1u
-#define JUNQ_ENVELOPE_COMMON_SIZE 116u
+#define JUNQ_ENVELOPE_VERSION 2u
+#define JUNQ_ENVELOPE_COMMON_SIZE 52u
 #define JUNQ_ENVELOPE_MAX_HEADER \
     (JUNQ_ENVELOPE_COMMON_SIZE + JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE)
 #define JUNQ_ENVELOPE_MAX_PLAINTEXT 12000u
@@ -33,8 +33,6 @@ typedef struct junq_envelope_info {
     junq_kem_alg kem_alg;
     junq_sig_alg sig_alg;
     uint16_t flags;
-    uint8_t sender_user[JUNQ_HASH_SIZE];
-    uint8_t recipient_user[JUNQ_HASH_SIZE];
     uint8_t message_id[JUNQ_MESSAGE_ID_SIZE];
     uint64_t created_at_ms;
     uint64_t expires_at_ms;
