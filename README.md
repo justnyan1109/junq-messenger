@@ -196,8 +196,10 @@ cmake --build build-fuzz
   retry, плановую ротацию и (при `junq_circuit_set_auto_reopen(1)`)
   переоткрывает circuit после неудачного rekey/истечения с новым
   ticket. Неудачные reopen используют backoff 2–60 s, потеря
-  `CIRCUIT_READY` после reopen тоже повторяется с backoff; счётчики в
-  `junq_client_stats` (`reopens`, `reopen_failures`, `ready_timeouts`).
+  `CIRCUIT_READY` после reopen тоже повторяется с backoff, а число
+  reopen ограничено token bucket (`reopen_burst`/`reopen_refill_ms`);
+  счётчики в `junq_client_stats` (`reopens`, `reopen_failures`,
+  `ready_timeouts`, `reopen_rate_limited`).
 - При `cover_enabled` batching держит `batch_max <= batch_min`, чтобы за
   tick уходило ровно `batch_min` ячеек без всплесков от real-трафика.
 - Публичный cover-шум смешивается в entropy pool beacon'а, но security

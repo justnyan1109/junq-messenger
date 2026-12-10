@@ -11,6 +11,8 @@
 #define JUNQ_CLIENT_DEFAULT_TTL_MS 60000u
 #define JUNQ_CLIENT_DEFAULT_BATCH_MAX 8u
 #define JUNQ_CLIENT_MAX_BATCH_MIN 64u
+#define JUNQ_CLIENT_DEFAULT_REOPEN_BURST 4u
+#define JUNQ_CLIENT_DEFAULT_REOPEN_REFILL_MS 60000u
 
 static void junq_client_wr16(uint8_t *out, uint16_t value)
 {
@@ -44,6 +46,10 @@ struct junq_client {
     junq_client_queued queue[JUNQ_CLIENT_QUEUE];
     size_t queue_head;
     size_t queue_count;
+    uint32_t reopen_burst;
+    uint32_t reopen_tokens;
+    uint64_t reopen_refill_ms;
+    uint64_t reopen_last_ms;
     junq_client_stats stats;
 };
 
@@ -76,6 +82,14 @@ junq_client *junq_client_new(const junq_client_config *config)
     client->pow_params_id = config->pow_params_id;
     client->ttl_ms = (config->ttl_ms == 0u) ? JUNQ_CLIENT_DEFAULT_TTL_MS
                                             : config->ttl_ms;
+    client->reopen_burst = (config->reopen_burst == 0u)
+                               ? JUNQ_CLIENT_DEFAULT_REOPEN_BURST
+                               : config->reopen_burst;
+    client->reopen_refill_ms =
+        (config->reopen_refill_ms == 0u)
+            ? JUNQ_CLIENT_DEFAULT_REOPEN_REFILL_MS
+            : config->reopen_refill_ms;
+    client->reopen_tokens = client->reopen_burst;
     if (config->batch_interval_ms != 0u) {
         client->batch_interval_ms = config->batch_interval_ms;
         client->batch_max = (config->batch_max == 0u)
@@ -638,6 +652,38 @@ static uint64_t junq_client_reopen_backoff(uint32_t attempts)
     return backoff;
 }
 
+static int junq_client_reopen_consume(junq_client *client, uint64_t now_ms)
+{
+    if (client->reopen_tokens < client->reopen_burst) {
+        if (client->reopen_last_ms == 0u) {
+            client->reopen_last_ms = now_ms;
+        } else if (now_ms > client->reopen_last_ms) {
+            uint64_t elapsed = now_ms - client->reopen_last_ms;
+            uint64_t add = elapsed / client->reopen_refill_ms;
+
+            if (add > 0u) {
+                uint64_t total =
+                    (uint64_t)client->reopen_tokens + add;
+
+                client->reopen_tokens =
+                    (total > client->reopen_burst)
+                        ? client->reopen_burst
+                        : (uint32_t)total;
+                client->reopen_last_ms +=
+                    add * client->reopen_refill_ms;
+            }
+        }
+    } else {
+        client->reopen_last_ms = now_ms;
+    }
+    if (client->reopen_tokens == 0u) {
+        client->stats.reopen_rate_limited++;
+        return 0;
+    }
+    client->reopen_tokens--;
+    return 1;
+}
+
 static junq_status junq_client_circuit_reopen(junq_client *client,
                                               junq_circuit *circuit,
                                               uint64_t now_ms)
@@ -649,6 +695,13 @@ static junq_status junq_client_circuit_reopen(junq_client *client,
 
     if (now_ms < circuit->next_reopen_ms) {
         return JUNQ_OK;
+    }
+    if (!junq_client_reopen_consume(client, now_ms)) {
+        circuit->next_reopen_ms =
+            (client->reopen_refill_ms > UINT64_MAX - now_ms)
+                ? UINT64_MAX
+                : now_ms + client->reopen_refill_ms;
+        return JUNQ_ERR_AGAIN;
     }
     backup = *circuit;
     route = circuit->route;

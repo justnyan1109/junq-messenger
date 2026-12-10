@@ -617,7 +617,10 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
   `junq_client_stats.reopens/reopen_failures`; если после reopen не
   пришёл `CIRCUIT_READY` за `JUNQ_CIRCUIT_READY_TIMEOUT_MS`, это
   считается неудачей (`ready_timeouts`) и reopen повторяется с backoff;
-  без auto_reopen клиент остаётся на старых ключах до grace-окна;
+  reopen ограничен token bucket (`junq_client_config.reopen_burst`,
+  `reopen_refill_ms`; по умолчанию 4 попытки и 1 токен в 60 s), лимит
+  считается в `reopen_rate_limited`; без auto_reopen клиент остаётся на
+  старых ключах до grace-окна;
 - circuit cover неотличим от DATA на relay, но глобальный наблюдатель всё
   ещё видит объём/тайминг.
 
@@ -626,7 +629,7 @@ whitelist. Дефолт остаётся `pq`; дешёвые комбинаци
 1. Более сильная неотличимость объёма/тайминга и sender/recipient
    metadata.
 2. CI-прогон fuzz-целей и corpus.
-3. Ограничение частоты reopen (token bucket) и метрики по hop'ам.
+3. Метрики по hop'ам и профилирование стоимости PoW/rekey.
 
 ## 11. Acceptance
 

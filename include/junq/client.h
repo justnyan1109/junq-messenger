@@ -24,6 +24,7 @@ typedef struct junq_client_stats {
     uint64_t reopens;
     uint64_t reopen_failures;
     uint64_t ready_timeouts;
+    uint64_t reopen_rate_limited;
 } junq_client_stats;
 
 typedef struct junq_client_config {
@@ -42,6 +43,10 @@ typedef struct junq_client_config {
     /* Optional cover fill for batching. */
     int cover_enabled;
     junq_onion_route cover_route;
+
+    /* Reopen rate limit: zero => burst 4, one token per 60 s. */
+    uint32_t reopen_burst;
+    uint64_t reopen_refill_ms;
 } junq_client_config;
 
 typedef struct junq_client junq_client;

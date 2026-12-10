@@ -353,6 +353,8 @@ int main(void)
         junq_policy_default(&client_config.policy);
         client_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
         client_config.ttl_ms = 60000u;
+        client_config.reopen_burst = 4u;
+        client_config.reopen_refill_ms = 60000u;
         client = junq_client_new(&client_config);
         JUNQ_TEST_CHECK(client != NULL);
         if (client == NULL) {
@@ -967,13 +969,28 @@ int main(void)
             JUNQ_TEST_CHECK_EQ(recipient_ctx.count, 13u);
         }
 
-        JUNQ_TEST_CHECK_EQ(junq_circuit_close(client, &circuit, 43700u),
+        /* Token bucket rejects a fifth reopen inside the refill window. */
+        {
+            const junq_client_stats *stats = junq_client_stats_get(client);
+
+            JUNQ_TEST_CHECK_EQ(junq_circuit_rekey(client, &circuit, 43700u),
+                               JUNQ_OK);
+            circuit.rekey.retries = JUNQ_CIRCUIT_REKEY_MAX_RETRIES;
+            circuit.rekey.deadline_ms = 43700u;
+            JUNQ_TEST_CHECK_EQ(junq_circuit_tick(client, &circuit, 43700u),
+                               JUNQ_ERR_AGAIN);
+            JUNQ_TEST_CHECK(stats != NULL &&
+                            stats->reopen_rate_limited >= 1u);
+            JUNQ_TEST_CHECK_EQ(circuit.ready, 1);
+        }
+
+        JUNQ_TEST_CHECK_EQ(junq_circuit_close(client, &circuit, 43800u),
                            JUNQ_OK);
-        pump_rounds(&seed, 43700u, 50u);
+        pump_rounds(&seed, 43800u, 50u);
         JUNQ_TEST_CHECK_EQ(junq_circuit_send(
                                client, &circuit, &recipient,
                                (const uint8_t *)batch_message,
-                               sizeof(batch_message) - 1u, 43700u),
+                               sizeof(batch_message) - 1u, 43800u),
                            JUNQ_ERR_INVALID);
         {
             const junq_service_stats *r1 =
