@@ -29,6 +29,8 @@ typedef struct junq_service_stats {
     uint64_t pow_cached;
     uint64_t pow_rate_limited;
     uint64_t forwarded;
+    uint64_t delayed;
+    uint64_t delay_drops;
     uint64_t delivered;
     uint64_t cover_drops;
     uint64_t circuit_setups;
@@ -130,6 +132,16 @@ typedef struct junq_service_config {
     uint32_t trust_initial_score;
     uint32_t trust_penalty;
     uint64_t trust_pin_ttl_ms;
+    /*
+     * Per-hop randomized forwarding delay for onion/circuit cells. Each
+     * relay independently samples a uniform delay in [min,max] and queues
+     * the outgoing cell until junq_service_tick() reaches its due time.
+     * Both fields zero use the secure defaults 1000..3000 ms. Set
+     * disable_forward_delay to bypass delays in deterministic unit tests.
+     */
+    uint64_t forward_delay_min_ms;
+    uint64_t forward_delay_max_ms;
+    int disable_forward_delay;
     junq_clock clock;              /* zero-initialized => system clock */
     junq_service_envelope_fn on_envelope;
     junq_service_circuit_ready_fn on_circuit_ready;
@@ -148,6 +160,13 @@ junq_status junq_service_on_cell(junq_service *service,
                                  uint64_t now_ms);
 
 const junq_service_stats *junq_service_stats_get(const junq_service *service);
+
+/*
+ * Flushes delayed forwarding cells whose random delay has elapsed. Call it
+ * regularly from the same event loop as transport polling (the mesh wrapper
+ * does this automatically for an attached service).
+ */
+junq_status junq_service_tick(junq_service *service, uint64_t now_ms);
 
 /* Publishes this service's signed descriptor to dst on the control channel. */
 junq_status junq_service_publish_descriptor(junq_service *service,

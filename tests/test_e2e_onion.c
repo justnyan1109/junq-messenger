@@ -321,6 +321,7 @@ int main(void)
                                             : JUNQ_ROLE_RELAY;
         service_config.beacon = beacons[i];
         service_config.allow_transitive_descriptors = 1;
+        service_config.disable_forward_delay = 1;
         if (i == IDX_R2) {
             service_config.require_peer_policy = 1;
             peer_policies[0].node_id = ids[IDX_R1];

@@ -126,6 +126,7 @@ if(JUNQ_BUILD_TESTS)
         tests/test_beacon.c
         tests/test_e2e_onion.c
         tests/test_mesh.c
+        tests/test_forward_delay.c
     )
 
     foreach(test_source IN LISTS JUNQ_TEST_SOURCES)

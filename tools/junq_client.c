@@ -468,6 +468,7 @@ static int send_message(const char *dir, const char *passphrase,
             break;
         }
         (void)junq_transport_poll(transport, now_ms, 64u);
+        (void)junq_service_tick(service, now_ms);
         junq_cli_sleep_ms(10u);
     }
     if (!ctx.ready) {
@@ -493,6 +494,7 @@ static int send_message(const char *dir, const char *passphrase,
                 break;
             }
             (void)junq_transport_poll(transport, now_ms, 64u);
+            (void)junq_service_tick(service, now_ms);
             junq_cli_sleep_ms(10u);
         }
         (void)junq_circuit_close(client, &circuit, now_ms);
@@ -687,6 +689,7 @@ static int chat_mode(const char *dir, const char *passphrase,
             (void)junq_clock_now_ms(&clock, &now_ms);
             (void)junq_circuit_tick(client, &circuit, now_ms);
             (void)junq_transport_poll(transport, now_ms, 64u);
+            (void)junq_service_tick(service, now_ms);
             if (circuit.ready && !announced) {
                 printf("\r[system] connected. type /quit to exit.\n> ");
                 fflush(stdout);
@@ -797,7 +800,7 @@ int main(int argc, char **argv)
     const char *trusted_entry = NULL;
     const char *hops[MAX_HOPS];
     size_t hop_count = 0u;
-    uint64_t wait_ms = 5000u;
+    uint64_t wait_ms = 20000u;
     int init = 0;
     int send = 0;
     int chat = 0;

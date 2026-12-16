@@ -495,6 +495,9 @@ junq_status junq_mesh_tick(junq_mesh *mesh, uint64_t now_ms)
         junq_mesh_sync_descriptors(mesh, now_ms);
         mesh->next_descriptor_ms = now_ms + mesh->descriptor_interval_ms;
     }
+    if (mesh->service != NULL) {
+        (void)junq_service_tick(mesh->service, now_ms);
+    }
     if (!mesh->constant_traffic_enabled) {
         return JUNQ_OK;
     }
