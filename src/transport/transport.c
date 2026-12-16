@@ -63,6 +63,42 @@ const junq_node_id *junq_transport_local_id(const junq_transport *transport)
     return transport->ops->local_id(transport->ctx);
 }
 
+junq_status junq_transport_add_peer(junq_transport *transport,
+                                    const char *host, uint16_t port)
+{
+    if (transport == NULL || transport->ops == NULL || host == NULL ||
+        port == 0u) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (transport->ops->add_peer == NULL) {
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+    return transport->ops->add_peer(transport->ctx, host, port);
+}
+
+junq_status junq_transport_remove_peer(junq_transport *transport,
+                                       const junq_node_id *node_id)
+{
+    if (transport == NULL || transport->ops == NULL || node_id == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (transport->ops->remove_peer == NULL) {
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+    return transport->ops->remove_peer(transport->ctx, node_id);
+}
+
+size_t junq_transport_peer_list(junq_transport *transport,
+                                junq_peer_info *out, size_t max)
+{
+    if (transport == NULL || transport->ops == NULL ||
+        transport->ops->peer_list == NULL ||
+        (max != 0u && out == NULL)) {
+        return 0u;
+    }
+    return transport->ops->peer_list(transport->ctx, out, max);
+}
+
 void junq_transport_destroy(junq_transport *transport)
 {
     if (transport == NULL) {

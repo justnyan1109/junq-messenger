@@ -9,9 +9,11 @@
 #define JUNQ_DESC_OFF_ISSUED 43u
 #define JUNQ_DESC_OFF_EXPIRES 51u
 #define JUNQ_DESC_OFF_SEQ 59u
-#define JUNQ_DESC_OFF_SIGN_PK 67u
-#define JUNQ_DESC_OFF_KEM_PK 2051u
-#define JUNQ_DESC_OFF_SIG 3267u
+#define JUNQ_DESC_OFF_PORT 67u
+#define JUNQ_DESC_OFF_HOST 69u
+#define JUNQ_DESC_OFF_SIGN_PK 133u
+#define JUNQ_DESC_OFF_KEM_PK 2117u
+#define JUNQ_DESC_OFF_SIG 3333u
 
 static void junq_desc_wr16(uint8_t *out, uint16_t value)
 {
@@ -53,11 +55,13 @@ static uint64_t junq_desc_rd64(const uint8_t *in)
            ((uint64_t)in[6] << 8) | (uint64_t)in[7];
 }
 
-junq_status junq_descriptor_create_ex(
+junq_status junq_descriptor_create_v3(
     const junq_identity *identity, const junq_node_id *node_id,
     junq_role_flags roles, uint64_t issued_ms, uint64_t expires_ms,
-    uint64_t seq, uint8_t out[JUNQ_DESCRIPTOR_SIZE])
+    uint64_t seq, const char *host, uint16_t port,
+    uint8_t out[JUNQ_DESCRIPTOR_SIZE])
 {
+    size_t host_len = 0u;
     junq_status status;
 
     if (identity == NULL || node_id == NULL || out == NULL ||
@@ -68,11 +72,25 @@ junq_status junq_descriptor_create_ex(
         expires_ms <= issued_ms) {
         return JUNQ_ERR_INVALID;
     }
+    if (port != 0u) {
+        if (host == NULL) {
+            return JUNQ_ERR_INVALID;
+        }
+        host_len = strlen(host);
+        if (host_len == 0u || host_len >= JUNQ_DESCRIPTOR_HOST_MAX) {
+            return JUNQ_ERR_INVALID;
+        }
+    } else if (host != NULL) {
+        host_len = strlen(host);
+        if (host_len >= JUNQ_DESCRIPTOR_HOST_MAX) {
+            return JUNQ_ERR_INVALID;
+        }
+    }
     memset(out, 0, JUNQ_DESCRIPTOR_SIZE);
     out[0] = 'J';
     out[1] = 'D';
     out[2] = 'S';
-    out[3] = '2';
+    out[3] = '3';
     out[JUNQ_DESC_OFF_VERSION] = JUNQ_DESCRIPTOR_VERSION;
     junq_desc_wr16(out + JUNQ_DESC_OFF_FLAGS, 0u);
     memcpy(out + JUNQ_DESC_OFF_NODE_ID, node_id->bytes, JUNQ_NODE_ID_SIZE);
@@ -80,6 +98,10 @@ junq_status junq_descriptor_create_ex(
     junq_desc_wr64(out + JUNQ_DESC_OFF_ISSUED, issued_ms);
     junq_desc_wr64(out + JUNQ_DESC_OFF_EXPIRES, expires_ms);
     junq_desc_wr64(out + JUNQ_DESC_OFF_SEQ, seq);
+    junq_desc_wr16(out + JUNQ_DESC_OFF_PORT, port);
+    if (host_len != 0u) {
+        memcpy(out + JUNQ_DESC_OFF_HOST, host, host_len);
+    }
     memcpy(out + JUNQ_DESC_OFF_SIGN_PK, identity->sign_pk,
            JUNQ_HYBRID_SIGN_PUBLIC_SIZE);
     memcpy(out + JUNQ_DESC_OFF_KEM_PK, identity->kem_pk,
@@ -87,6 +109,15 @@ junq_status junq_descriptor_create_ex(
     status = junq_identity_sign(identity, out, JUNQ_DESC_OFF_SIG,
                                 out + JUNQ_DESC_OFF_SIG);
     return status;
+}
+
+junq_status junq_descriptor_create_ex(
+    const junq_identity *identity, const junq_node_id *node_id,
+    junq_role_flags roles, uint64_t issued_ms, uint64_t expires_ms,
+    uint64_t seq, uint8_t out[JUNQ_DESCRIPTOR_SIZE])
+{
+    return junq_descriptor_create_v3(identity, node_id, roles, issued_ms,
+                                     expires_ms, seq, NULL, 0u, out);
 }
 
 junq_status junq_descriptor_create(
@@ -111,7 +142,7 @@ junq_status junq_descriptor_verify(
         return JUNQ_ERR_INVALID;
     }
     if (data[0] != 'J' || data[1] != 'D' || data[2] != 'S' ||
-        data[3] != '2' || data[JUNQ_DESC_OFF_VERSION] != JUNQ_DESCRIPTOR_VERSION) {
+        data[3] != '3' || data[JUNQ_DESC_OFF_VERSION] != JUNQ_DESCRIPTOR_VERSION) {
         return JUNQ_ERR_INVALID;
     }
     roles = (junq_role_flags)junq_desc_rd32(data + JUNQ_DESC_OFF_ROLES);
@@ -143,6 +174,16 @@ junq_status junq_descriptor_verify(
     out->issued_ms = issued;
     out->expires_ms = expires;
     out->seq = junq_desc_rd64(data + JUNQ_DESC_OFF_SEQ);
+    out->port = (uint16_t)(((uint16_t)data[JUNQ_DESC_OFF_PORT] << 8) |
+                           data[JUNQ_DESC_OFF_PORT + 1u]);
+    if (memchr(data + JUNQ_DESC_OFF_HOST, '\0',
+               JUNQ_DESCRIPTOR_HOST_MAX) == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    memcpy(out->host, data + JUNQ_DESC_OFF_HOST, JUNQ_DESCRIPTOR_HOST_MAX);
+    if (out->port != 0u && out->host[0] == '\0') {
+        return JUNQ_ERR_INVALID;
+    }
     memcpy(out->sign_pk, data + JUNQ_DESC_OFF_SIGN_PK,
            JUNQ_HYBRID_SIGN_PUBLIC_SIZE);
     memcpy(out->kem_pk, data + JUNQ_DESC_OFF_KEM_PK,

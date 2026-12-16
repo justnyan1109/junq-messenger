@@ -41,7 +41,7 @@ static void usage(void)
          "            [--bind-any] [--peer HOST:PORT ...]\n"
          "            [--trusted-entry NODE_HEX:PUB_FILE]\n"
          "            [--contact PUB_FILE] [--print-envelope]\n"
-         "            [--name NAME]\n"
+         "            [--advertise HOST:PORT] [--name NAME]\n"
          "\n"
          "ENV must contain the identity passphrase (default JUNQ_PASS).");
 }
@@ -263,12 +263,14 @@ static int run_node(const char *dir, const char *passphrase, int listen,
                     uint16_t listen_port, int bind_any, const char *const *peers,
                     size_t peer_count, const char *trusted_entry,
                     const char *contact_file, int print_envelope,
-                    const char *name)
+                    const char *advertise, const char *name)
 {
     jnet_identity jnet_id;
     junq_identity junq_id;
     junq_jnet_peer jnet_peers[MAX_PEERS];
     char peer_hosts[MAX_PEERS][256];
+    char advertise_host[256];
+    uint16_t advertise_port = 0u;
     junq_transport *transport;
     junq_transport *mesh_transport;
     junq_mesh *mesh = NULL;
@@ -288,6 +290,12 @@ static int run_node(const char *dir, const char *passphrase, int listen,
 
     memset(&jnet_peers, 0, sizeof(jnet_peers));
     memset(&ctx, 0, sizeof(ctx));
+    if (advertise != NULL &&
+        !parse_peer(advertise, advertise_host, sizeof(advertise_host),
+                    &advertise_port)) {
+        fprintf(stderr, "bad --advertise (want host:port)\n");
+        return 1;
+    }
     if (jnet_net_init() != JNET_OK || jnet_crypto_init() != JNET_OK) {
         fprintf(stderr, "jnet init failed\n");
         return 1;
@@ -356,6 +364,7 @@ static int run_node(const char *dir, const char *passphrase, int listen,
     mesh_config.transport = transport;
     mesh_config.bootstrap_peers = bootstrap;
     mesh_config.bootstrap_peer_count = bootstrap_count;
+    mesh_config.enable_auto_peers = 1u;
     mesh = junq_mesh_new(&mesh_config);
     if (mesh == NULL) {
         fprintf(stderr, "cannot create mesh\n");
@@ -390,6 +399,10 @@ static int run_node(const char *dir, const char *passphrase, int listen,
     service_config.roles = JUNQ_ROLE_RELAY;
     service_config.require_pow = 0;
     service_config.beacon = beacon;
+    if (advertise_port != 0u) {
+        service_config.advertise_host = advertise_host;
+        service_config.advertise_port = advertise_port;
+    }
     service_config.allow_transitive_descriptors = 1;
     service_config.tofu_trust = 1;
     service_config.tofu_transitive = 1;
@@ -550,6 +563,7 @@ int main(int argc, char **argv)
     const char *name = NULL;
     const char *trusted_entry = NULL;
     const char *contact_file = NULL;
+    const char *advertise = NULL;
     const char *peers[MAX_PEERS];
     size_t peer_count = 0u;
     uint16_t listen_port = 0u;
@@ -589,6 +603,8 @@ int main(int argc, char **argv)
             trusted_entry = argv[++i];
         } else if (strcmp(argv[i], "--contact") == 0 && i + 1 < argc) {
             contact_file = argv[++i];
+        } else if (strcmp(argv[i], "--advertise") == 0 && i + 1 < argc) {
+            advertise = argv[++i];
         } else if (strcmp(argv[i], "--print-envelope") == 0) {
             print_envelope = 1;
         } else if (strcmp(argv[i], "--require-pow") == 0 && i + 1 < argc) {
@@ -623,6 +639,6 @@ int main(int argc, char **argv)
         }
         return run_node(dir, passphrase, listen, listen_port, bind_any, peers,
                         peer_count, trusted_entry, contact_file,
-                        print_envelope, name);
+                        print_envelope, advertise, name);
     }
 }

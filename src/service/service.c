@@ -26,6 +26,8 @@
 #define JUNQ_SERVICE_FORWARD_DELAY_MAX_MS 3000u
 #define JUNQ_SERVICE_DELAY_QUEUE 64u
 #define JUNQ_SERVICE_DEFAULT_CONTROL_POW_DIFFICULTY 4u
+#define JUNQ_SERVICE_MAX_LATENCIES 64u
+#define JUNQ_SERVICE_PING_SIZE (4u + 8u)
 #define JUNQ_SERVICE_MAP_POW_SIZE \
     (4u + 1u + 1u + 8u + JUNQ_POW_ANTISYBIL_NONCE_SIZE + JUNQ_HASH_SIZE)
 
@@ -89,6 +91,17 @@ typedef struct junq_service_delayed {
     uint8_t data[JUNQ_MAX_DATAGRAM];
 } junq_service_delayed;
 
+typedef struct junq_service_latency {
+    junq_node_id node_id;
+    uint64_t sent_ms;
+    uint64_t sample_ms;
+    uint64_t pending_id;
+    uint32_t rtt_ms;
+    uint32_t samples;
+    int pending;
+    int used;
+} junq_service_latency;
+
 struct junq_service {
     junq_identity identity;
     junq_transport *transport;
@@ -96,6 +109,8 @@ struct junq_service {
     uint64_t forward_delay_min_ms;
     uint64_t forward_delay_max_ms;
     junq_service_delayed delayed[JUNQ_SERVICE_DELAY_QUEUE];
+    junq_service_latency latencies[JUNQ_SERVICE_MAX_LATENCIES];
+    uint64_t next_ping_id;
     junq_beacon *beacon;
     uint8_t pow_params_id;
     int require_pow;
@@ -106,6 +121,8 @@ struct junq_service {
     junq_service_trusted_entry trusted_entry;
     int allow_transitive_descriptors;
     int tofu_transitive;
+    char advertise_host[JUNQ_DESCRIPTOR_HOST_MAX];
+    uint16_t advertise_port;
     junq_service_peer_policy peer_policies[JUNQ_SERVICE_MAX_PEER_POLICIES];
     size_t peer_policy_count;
     int require_peer_policy;
@@ -979,6 +996,9 @@ size_t junq_service_map_snapshot(const junq_service *service, uint64_t now_ms,
             out[total].local = 1;
             out[total].issued_ms = 0u;
             out[total].expires_ms = UINT64_MAX;
+            out[total].port = service->advertise_port;
+            memcpy(out[total].host, service->advertise_host,
+                   sizeof(out[total].host));
         }
         total++;
     }
@@ -1001,6 +1021,9 @@ size_t junq_service_map_snapshot(const junq_service *service, uint64_t now_ms,
             out[total].issued_ms = entry->descriptor.issued_ms;
             out[total].expires_ms = entry->expires_ms;
             out[total].seq = entry->descriptor.seq;
+            out[total].port = entry->descriptor.port;
+            memcpy(out[total].host, entry->descriptor.host,
+                   sizeof(out[total].host));
         }
         total++;
     }
@@ -1487,6 +1510,88 @@ static uint64_t junq_service_rd64(const uint8_t *in)
            ((uint64_t)in[6] << 8) | (uint64_t)in[7];
 }
 
+static junq_service_latency *junq_service_latency_find(
+    junq_service *service, const junq_node_id *node_id)
+{
+    size_t i;
+
+    for (i = 0u; i < JUNQ_SERVICE_MAX_LATENCIES; i++) {
+        if (service->latencies[i].used &&
+            junq_node_id_equal(&service->latencies[i].node_id, node_id)) {
+            return &service->latencies[i];
+        }
+    }
+    for (i = 0u; i < JUNQ_SERVICE_MAX_LATENCIES; i++) {
+        if (!service->latencies[i].used) {
+            memset(&service->latencies[i], 0,
+                   sizeof(service->latencies[i]));
+            service->latencies[i].used = 1;
+            service->latencies[i].node_id = *node_id;
+            return &service->latencies[i];
+        }
+    }
+    service->latencies[service->next_ping_id % JUNQ_SERVICE_MAX_LATENCIES]
+        .used = 0;
+    return NULL;
+}
+
+junq_status junq_service_ping(junq_service *service,
+                              const junq_node_id *dst, uint64_t now_ms)
+{
+    junq_service_latency *entry;
+    uint8_t message[JUNQ_SERVICE_PING_SIZE];
+    uint64_t request_id;
+
+    if (service == NULL || dst == NULL || junq_node_id_is_zero(dst)) {
+        return JUNQ_ERR_INVALID;
+    }
+    entry = junq_service_latency_find(service, dst);
+    if (entry == NULL) {
+        return JUNQ_ERR_LIMIT;
+    }
+    request_id = ++service->next_ping_id;
+    if (request_id == 0u) {
+        request_id = ++service->next_ping_id;
+    }
+    entry->sent_ms = now_ms;
+    entry->pending_id = request_id;
+    entry->pending = 1;
+    message[0] = 'J';
+    message[1] = 'P';
+    message[2] = 'P';
+    message[3] = '1';
+    junq_service_wr64(message + 4u, request_id);
+    return junq_transport_send(service->transport, dst, JUNQ_CHANNEL_CONTROL,
+                               message, sizeof(message));
+}
+
+junq_status junq_service_latency_get(const junq_service *service,
+                                     const junq_node_id *node_id,
+                                     uint64_t now_ms, uint32_t *out_rtt_ms,
+                                     uint64_t *out_sample_ms)
+{
+    size_t i;
+
+    if (service == NULL || node_id == NULL || out_rtt_ms == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    for (i = 0u; i < JUNQ_SERVICE_MAX_LATENCIES; i++) {
+        const junq_service_latency *entry = &service->latencies[i];
+
+        if (!entry->used || entry->samples == 0u ||
+            !junq_node_id_equal(&entry->node_id, node_id)) {
+            continue;
+        }
+        *out_rtt_ms = entry->rtt_ms;
+        if (out_sample_ms != NULL) {
+            *out_sample_ms = entry->sample_ms;
+        }
+        (void)now_ms;
+        return JUNQ_OK;
+    }
+    return JUNQ_ERR_NOT_FOUND;
+}
+
 static junq_status junq_service_map_subject(const junq_node_id *requester,
                                             const junq_node_id *responder,
                                             uint8_t out[JUNQ_HASH_SIZE])
@@ -1593,10 +1698,10 @@ junq_status junq_service_publish_descriptor(junq_service *service,
     } else {
         service->descriptor_seq++;
     }
-    status = junq_descriptor_create_ex(
+    status = junq_descriptor_create_v3(
         &service->identity, local_id, service->roles, now_ms,
         now_ms + JUNQ_SERVICE_DESCRIPTOR_TTL_MS, service->descriptor_seq,
-        data);
+        service->advertise_host, service->advertise_port, data);
     if (status != JUNQ_OK) {
         return status;
     }
@@ -2139,7 +2244,7 @@ static void junq_service_recv(void *ctx, const junq_node_id *src,
     }
     if (channel == JUNQ_CHANNEL_CONTROL) {
         if (len == JUNQ_DESCRIPTOR_SIZE && data[0] == 'J' &&
-            data[1] == 'D' && data[2] == 'S' && data[3] == '2') {
+            data[1] == 'D' && data[2] == 'S' && data[3] == '3') {
             junq_service_descriptor descriptor;
 
             if (junq_descriptor_verify(data, now_ms, &descriptor) ==
@@ -2156,6 +2261,49 @@ static void junq_service_recv(void *ctx, const junq_node_id *src,
                     junq_service_descriptor_store(service, &descriptor, data,
                                                   now_ms, direct);
                 }
+            }
+            return;
+        }
+        if (len == JUNQ_SERVICE_PING_SIZE && data[0] == 'J' &&
+            data[1] == 'P' && data[2] == 'P' && data[3] == '1') {
+            uint8_t reply[JUNQ_SERVICE_PING_SIZE];
+
+            memcpy(reply, data, sizeof(reply));
+            reply[3] = '2';
+            (void)junq_transport_send(service->transport, src,
+                                      JUNQ_CHANNEL_CONTROL, reply,
+                                      sizeof(reply));
+            return;
+        }
+        if (len == JUNQ_SERVICE_PING_SIZE && data[0] == 'J' &&
+            data[1] == 'P' && data[2] == 'P' && data[3] == '2') {
+            junq_service_latency *entry = NULL;
+            uint64_t request_id = junq_service_rd64(data + 4u);
+            size_t i;
+
+            for (i = 0u; i < JUNQ_SERVICE_MAX_LATENCIES; i++) {
+                if (service->latencies[i].used &&
+                    junq_node_id_equal(&service->latencies[i].node_id,
+                                       src)) {
+                    entry = &service->latencies[i];
+                    break;
+                }
+            }
+            if (entry != NULL && entry->pending &&
+                entry->pending_id == request_id &&
+                now_ms >= entry->sent_ms) {
+                uint64_t delta = now_ms - entry->sent_ms;
+                uint32_t sample = delta > UINT32_MAX ? UINT32_MAX
+                                                     : (uint32_t)delta;
+
+                entry->rtt_ms =
+                    entry->samples == 0u
+                        ? sample
+                        : (uint32_t)(((uint64_t)entry->rtt_ms * 3u + sample) /
+                                     4u);
+                entry->samples++;
+                entry->sample_ms = now_ms;
+                entry->pending = 0;
             }
             return;
         }
@@ -2311,6 +2459,23 @@ junq_service *junq_service_new(const junq_service_config *config)
     service->allow_transitive_descriptors =
         (config->allow_transitive_descriptors != 0) ? 1 : 0;
     service->tofu_transitive = (config->tofu_transitive != 0) ? 1 : 0;
+    if (config->advertise_port != 0u) {
+        size_t host_len;
+
+        if (config->advertise_host == NULL) {
+            junq_secure_zero(&service->identity, sizeof(service->identity));
+            free(service);
+            return NULL;
+        }
+        host_len = strlen(config->advertise_host);
+        if (host_len == 0u || host_len >= JUNQ_DESCRIPTOR_HOST_MAX) {
+            junq_secure_zero(&service->identity, sizeof(service->identity));
+            free(service);
+            return NULL;
+        }
+        memcpy(service->advertise_host, config->advertise_host, host_len);
+        service->advertise_port = config->advertise_port;
+    }
     if (config->disable_forward_delay != 0) {
         service->forward_delay_min_ms = 0u;
         service->forward_delay_max_ms = 0u;

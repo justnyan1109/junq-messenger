@@ -24,10 +24,15 @@ Mesh динамически находит сервисные ноды чере�
 автоматически строящаяся реальная transport-mesh из клеток 3/4/5 соседей:
 сервисные ноды выбирают ближайших по ping/RTT кандидатов из полной карты
 и управляют прямыми jnet-ссылками; клиенты в mesh не входят и
-подключаются к выбранным сервисным нодам. Для стабильности маршрутизации
-в jnet добавлен отдельный back-end `ironwood_mesh` (копия compact Ironwood
-с parent hold/hysteresis и детерминированным tie-break); существующий
-`ironwood` не изменён и остаётся по умолчанию. `junq-node` запускает
+подключаются к выбранным сервисным нодам. Для маршрутизации сервисной
+mesh в jnet добавлен собственный link-state back-end `mesh` (LSA-флуд по
+прямым соседям, Dijkstra по стоимости линков, next-hop таблица, без
+root/parent); существующий `ironwood` не изменён и остаётся по умолчанию,
+`ironwood_mesh` оставлен как экспериментальная копия. В junq добавлены
+descriptor v3 с endpoint, ping/pong RTT, latency-таблица, dynamic
+add/remove/list direct peers в jnet-адаптере и авто-выбор соседей по RTT
+(включается `--advertise HOST:PORT` на ноде; без endpoint работает
+детерминированное кольцо). `junq-node` запускает
 подписанный beacon и рассылает commit/reveal по control-каналу. Map-запрос
 `JMP2` защищён Argon2id anti-Sybil PoW, привязанным к раунду beacon,
 scope CONTROL и паре (requester, responder). Системные часы переведены на

@@ -46,6 +46,9 @@ typedef struct junq_mesh_config {
      * service map is still replicated by descriptor gossip over the mesh.
      */
     uint32_t neighbor_count;
+    uint32_t peer_hysteresis_ms; /* RTT improvement margin for switches */
+    uint64_t peer_rebalance_ms;  /* auto peer selection interval; 0 => 5000 */
+    uint8_t enable_auto_peers;   /* auto build direct jnet peer cells */
     uint32_t cell_size;          /* 0 => 16384; must be a valid policy size */
     uint64_t descriptor_interval_ms; /* 0 => 1000 ms */
     uint8_t disable_descriptor_sync;  /* default: sync enabled */

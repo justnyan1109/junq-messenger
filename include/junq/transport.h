@@ -21,6 +21,7 @@ extern "C" {
 
 /* Bounded number of nodes in a loopback network / known peers. */
 #define JUNQ_MAX_PEERS 64u
+#define JUNQ_PEER_HOST_MAX 64u
 
 /* Channel ids used by the junq data plane. */
 #define JUNQ_CHANNEL_CELL 0x0001u
@@ -38,6 +39,12 @@ typedef void (*junq_transport_recv_fn)(void *ctx, const junq_node_id *src,
 
 struct junq_transport;
 
+typedef struct junq_peer_info {
+    junq_node_id node_id;
+    uint32_t rtt_ms;
+    int up;
+} junq_peer_info;
+
 typedef struct junq_transport_ops {
     junq_status (*send)(void *ctx, const junq_node_id *dst, uint32_t channel,
                         const uint8_t *data, size_t len);
@@ -45,6 +52,10 @@ typedef struct junq_transport_ops {
     size_t (*map_snapshot)(void *ctx, junq_map_entry *out, size_t max);
     junq_status (*poll)(void *ctx, uint64_t now_ms, unsigned budget);
     const junq_node_id *(*local_id)(void *ctx);
+    /* Optional dynamic direct-peer management (jnet transport). */
+    junq_status (*add_peer)(void *ctx, const char *host, uint16_t port);
+    junq_status (*remove_peer)(void *ctx, const junq_node_id *node_id);
+    size_t (*peer_list)(void *ctx, junq_peer_info *out, size_t max);
     void (*destroy)(void *ctx);
 } junq_transport_ops;
 
@@ -69,6 +80,15 @@ junq_status junq_transport_poll(junq_transport *transport, uint64_t now_ms,
                                 unsigned budget);
 
 const junq_node_id *junq_transport_local_id(const junq_transport *transport);
+
+/* Optional direct peer management; unsupported transports return
+ * JUNQ_ERR_UNSUPPORTED (peer_list returns 0). */
+junq_status junq_transport_add_peer(junq_transport *transport,
+                                    const char *host, uint16_t port);
+junq_status junq_transport_remove_peer(junq_transport *transport,
+                                       const junq_node_id *node_id);
+size_t junq_transport_peer_list(junq_transport *transport,
+                                junq_peer_info *out, size_t max);
 
 /* Calls the implementation destructor and frees the handle. NULL is a no-op. */
 void junq_transport_destroy(junq_transport *transport);

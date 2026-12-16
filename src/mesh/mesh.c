@@ -18,6 +18,9 @@ typedef struct junq_mesh_peer {
     int active;    /* confirmed service peer: constant traffic applies */
     int reachable; /* seen in service map, bootstrap or transport map */
     int neighbor;  /* selected sparse overlay neighbour */
+    int managed;   /* direct link added/owned by auto peer manager */
+    char host[JUNQ_PEER_HOST_MAX];
+    uint16_t port;
     junq_node_id node_id;
     size_t queue_head;
     size_t queue_count;
@@ -36,11 +39,15 @@ struct junq_mesh {
     uint64_t descriptor_interval_ms;
     uint32_t cells_per_peer;
     uint32_t neighbor_count;
+    uint32_t peer_hysteresis_ms;
+    uint64_t peer_rebalance_ms;
+    int auto_peers_enabled;
     uint32_t cell_size;
     int descriptor_sync_enabled;
     int constant_traffic_enabled;
     uint64_t next_tick_ms;
     uint64_t next_descriptor_ms;
+    uint64_t next_peer_ms;
     junq_mesh_stats stats;
     junq_mesh_peer peers[JUNQ_MESH_MAX_PEERS];
 };
@@ -162,12 +169,48 @@ static const junq_node_id *junq_mesh_transport_local_id(void *ctx)
     return junq_transport_local_id(mesh->underlying);
 }
 
+static junq_status junq_mesh_transport_add_peer(void *ctx, const char *host,
+                                                uint16_t port)
+{
+    junq_mesh *mesh = (junq_mesh *)ctx;
+
+    if (mesh == NULL || mesh->underlying == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    return junq_transport_add_peer(mesh->underlying, host, port);
+}
+
+static junq_status junq_mesh_transport_remove_peer(
+    void *ctx, const junq_node_id *node_id)
+{
+    junq_mesh *mesh = (junq_mesh *)ctx;
+
+    if (mesh == NULL || mesh->underlying == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    return junq_transport_remove_peer(mesh->underlying, node_id);
+}
+
+static size_t junq_mesh_transport_peer_list(void *ctx, junq_peer_info *out,
+                                            size_t max)
+{
+    junq_mesh *mesh = (junq_mesh *)ctx;
+
+    if (mesh == NULL || mesh->underlying == NULL) {
+        return 0u;
+    }
+    return junq_transport_peer_list(mesh->underlying, out, max);
+}
+
 static const junq_transport_ops junq_mesh_transport_ops = {
     .send = junq_mesh_transport_send,
     .set_recv = junq_mesh_transport_set_recv,
     .map_snapshot = junq_mesh_transport_map_snapshot,
     .poll = junq_mesh_transport_poll,
     .local_id = junq_mesh_transport_local_id,
+    .add_peer = junq_mesh_transport_add_peer,
+    .remove_peer = junq_mesh_transport_remove_peer,
+    .peer_list = junq_mesh_transport_peer_list,
     .destroy = NULL
 };
 
@@ -296,6 +339,145 @@ static void junq_mesh_select_neighbors(junq_mesh *mesh,
     }
 }
 
+static size_t junq_mesh_select_auto_neighbors(junq_mesh *mesh, uint64_t now_ms)
+{
+    typedef struct junq_mesh_candidate {
+        size_t peer_index;
+        uint32_t rtt;
+        int has_rtt;
+    } junq_mesh_candidate;
+    junq_mesh_candidate candidates[JUNQ_MESH_MAX_PEERS];
+    size_t count = 0u;
+    size_t chosen = 0u;
+    size_t i;
+    size_t j;
+    uint32_t worst_selected = UINT32_MAX;
+    uint32_t hysteresis = mesh->peer_hysteresis_ms;
+    int have_worst = 0;
+
+    if (mesh->service == NULL) {
+        return 0u;
+    }
+    for (i = 0u; i < JUNQ_MESH_MAX_PEERS; i++) {
+        junq_mesh_peer *peer = &mesh->peers[i];
+
+        if (!peer->used || !peer->active || peer->port == 0u ||
+            peer->host[0] == '\0') {
+            continue;
+        }
+        candidates[count].peer_index = i;
+        candidates[count].has_rtt = 0;
+        candidates[count].rtt = UINT32_MAX;
+        if (junq_service_latency_get(mesh->service, &peer->node_id, now_ms,
+                                     &candidates[count].rtt, NULL) ==
+            JUNQ_OK) {
+            candidates[count].has_rtt = 1;
+        } else {
+            (void)junq_service_ping(mesh->service, &peer->node_id, now_ms);
+        }
+        count++;
+    }
+    if (count == 0u) {
+        return 0u;
+    }
+    for (i = 1u; i < count; i++) {
+        junq_mesh_candidate item = candidates[i];
+        int item_better;
+
+        j = i;
+        while (j > 0u) {
+            junq_mesh_candidate *prev = &candidates[j - 1u];
+            junq_node_id *prev_id = &mesh->peers[prev->peer_index].node_id;
+            junq_node_id *item_id = &mesh->peers[item.peer_index].node_id;
+            int prev_missing = prev->has_rtt ? 0 : 1;
+            int item_missing = item.has_rtt ? 0 : 1;
+
+            if (prev_missing != item_missing) {
+                item_better = (item_missing < prev_missing);
+            } else if (prev_missing == 0 && prev->rtt != item.rtt) {
+                item_better = item.rtt < prev->rtt;
+            } else {
+                item_better = memcmp(item_id->bytes, prev_id->bytes,
+                                     JUNQ_NODE_ID_SIZE) < 0;
+            }
+            if (!item_better) {
+                break;
+            }
+            candidates[j] = candidates[j - 1u];
+            j--;
+        }
+        candidates[j] = item;
+    }
+    chosen = count < mesh->neighbor_count ? count : mesh->neighbor_count;
+    if (chosen != 0u) {
+        size_t k;
+
+        for (k = 0u; k < chosen; k++) {
+            if (candidates[k].has_rtt) {
+                if (!have_worst || candidates[k].rtt > worst_selected) {
+                    worst_selected = candidates[k].rtt;
+                    have_worst = 1;
+                }
+            }
+        }
+    }
+    for (i = 0u; i < count; i++) {
+        mesh->peers[candidates[i].peer_index].neighbor =
+            i < chosen ? 1 : 0;
+    }
+    /* Keep a current neighbor instead of switching for a sub-hysteresis RTT
+     * difference; only replace it when the candidate is clearly better. */
+    if (chosen != 0u && have_worst) {
+        for (i = chosen; i < count; i++) {
+            junq_mesh_peer *candidate = &mesh->peers[candidates[i].peer_index];
+            uint32_t cand_rtt = candidates[i].has_rtt ? candidates[i].rtt
+                                                      : UINT32_MAX;
+
+            if (!candidate->neighbor && candidate->managed &&
+                candidate->port != 0u && cand_rtt != UINT32_MAX &&
+                worst_selected != UINT32_MAX &&
+                cand_rtt + hysteresis < worst_selected) {
+                /* candidate is better than worst selected only after margin;
+                 * replace the worst selected non-current if possible */
+                for (j = chosen; j > 0u; j--) {
+                    size_t idx = candidates[j - 1u].peer_index;
+                    if (!mesh->peers[idx].neighbor) {
+                        continue;
+                    }
+                    if (mesh->peers[idx].port != 0u) {
+                        mesh->peers[idx].neighbor = 0;
+                        candidate->neighbor = 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    for (i = 0u; i < JUNQ_MESH_MAX_PEERS; i++) {
+        junq_mesh_peer *peer = &mesh->peers[i];
+
+        if (!peer->used) {
+            continue;
+        }
+        if (peer->neighbor) {
+            if (peer->port != 0u && peer->host[0] != '\0' &&
+                !peer->managed) {
+                junq_status status = junq_transport_add_peer(
+                    mesh->underlying, peer->host, peer->port);
+
+                if (status == JUNQ_OK) {
+                    peer->managed = 1;
+                }
+            }
+        } else if (peer->managed) {
+            (void)junq_transport_remove_peer(mesh->underlying,
+                                             &peer->node_id);
+            peer->managed = 0;
+        }
+    }
+    return chosen;
+}
+
 static void junq_mesh_refresh_peers(junq_mesh *mesh, uint64_t now_ms)
 {
     junq_service_map_entry entries[JUNQ_MESH_MAP_SCAN];
@@ -307,7 +489,6 @@ static void junq_mesh_refresh_peers(junq_mesh *mesh, uint64_t now_ms)
         if (mesh->peers[i].used) {
             mesh->peers[i].reachable = mesh->peers[i].bootstrap ? 1 : 0;
             mesh->peers[i].active = mesh->peers[i].bootstrap ? 1 : 0;
-            mesh->peers[i].neighbor = 0;
         }
     }
     local_id = junq_transport_local_id(mesh->underlying);
@@ -330,6 +511,15 @@ static void junq_mesh_refresh_peers(junq_mesh *mesh, uint64_t now_ms)
             if (peer != NULL) {
                 peer->reachable = 1;
                 peer->active = 1;
+                if (entries[i].port != 0u && entries[i].host[0] != '\0') {
+                    size_t host_len = strlen(entries[i].host);
+
+                    if (host_len < sizeof(peer->host)) {
+                        memset(peer->host, 0, sizeof(peer->host));
+                        memcpy(peer->host, entries[i].host, host_len);
+                        peer->port = entries[i].port;
+                    }
+                }
             }
         }
         /*
@@ -366,7 +556,22 @@ static void junq_mesh_refresh_peers(junq_mesh *mesh, uint64_t now_ms)
             }
         }
     }
-    junq_mesh_select_neighbors(mesh, local_id);
+    {
+        int selected_auto = 0;
+
+        if (mesh->auto_peers_enabled &&
+            (mesh->next_peer_ms == 0u || now_ms >= mesh->next_peer_ms)) {
+            if (junq_mesh_select_auto_neighbors(mesh, now_ms) != 0u) {
+                selected_auto = 1;
+            }
+            mesh->next_peer_ms = now_ms + mesh->peer_rebalance_ms;
+        } else if (mesh->auto_peers_enabled) {
+            selected_auto = 1;
+        }
+        if (!selected_auto) {
+            junq_mesh_select_neighbors(mesh, local_id);
+        }
+    }
     {
         size_t neighbors = 0u;
 
@@ -577,6 +782,11 @@ junq_mesh *junq_mesh_new(const junq_mesh_config *config)
         config->cells_per_peer != 0u ? config->cells_per_peer : 1u;
     mesh->neighbor_count =
         config->neighbor_count != 0u ? config->neighbor_count : 4u;
+    mesh->peer_hysteresis_ms = config->peer_hysteresis_ms;
+    mesh->peer_rebalance_ms = config->peer_rebalance_ms != 0u
+                                  ? config->peer_rebalance_ms
+                                  : 5000u;
+    mesh->auto_peers_enabled = config->enable_auto_peers != 0u ? 1 : 0;
     mesh->cell_size = config->cell_size != 0u ? config->cell_size
                                               : JUNQ_MESH_DEFAULT_CELL_SIZE;
     mesh->descriptor_sync_enabled =

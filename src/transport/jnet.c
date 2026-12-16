@@ -339,12 +339,69 @@ static void junq_jnet_destroy(void *ctx)
     free(adapter);
 }
 
+static junq_status junq_jnet_add_peer(void *ctx, const char *host,
+                                      uint16_t port)
+{
+    junq_jnet_adapter *adapter = (junq_jnet_adapter *)ctx;
+
+    if (adapter == NULL || adapter->node == NULL || host == NULL ||
+        port == 0u) {
+        return JUNQ_ERR_INVALID;
+    }
+    return junq_jnet_map_status(jnet_node_add_peer(adapter->node, host,
+                                                  port));
+}
+
+static junq_status junq_jnet_remove_peer(void *ctx,
+                                         const junq_node_id *node_id)
+{
+    junq_jnet_adapter *adapter = (junq_jnet_adapter *)ctx;
+    jnet_node_id target;
+
+    if (adapter == NULL || adapter->node == NULL || node_id == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    junq_jnet_to_id(&target, node_id);
+    return junq_jnet_map_status(
+        jnet_node_remove_peer_id(adapter->node, &target));
+}
+
+static size_t junq_jnet_peer_list(void *ctx, junq_peer_info *out, size_t max)
+{
+    junq_jnet_adapter *adapter = (junq_jnet_adapter *)ctx;
+    size_t total;
+    size_t count;
+    size_t i;
+
+    if (adapter == NULL || adapter->node == NULL || out == NULL || max == 0u) {
+        return 0u;
+    }
+    total = jnet_node_peer_stats_count(adapter->node);
+    count = total < max ? total : max;
+    for (i = 0u; i < count; i++) {
+        jnet_node_peer_stats stats;
+
+        memset(&stats, 0, sizeof(stats));
+        if (jnet_node_peer_stats_get(adapter->node, i, &stats) != JNET_OK) {
+            break;
+        }
+        memset(&out[i], 0, sizeof(out[i]));
+        junq_jnet_copy_id(&out[i].node_id, &stats.id);
+        out[i].rtt_ms = stats.rtt_ms;
+        out[i].up = stats.up ? 1 : 0;
+    }
+    return count;
+}
+
 static const junq_transport_ops junq_jnet_ops = {
     .send = junq_jnet_send,
     .set_recv = junq_jnet_set_recv,
     .map_snapshot = junq_jnet_map_snapshot,
     .poll = junq_jnet_poll,
     .local_id = junq_jnet_local_id,
+    .add_peer = junq_jnet_add_peer,
+    .remove_peer = junq_jnet_remove_peer,
+    .peer_list = junq_jnet_peer_list,
     .destroy = junq_jnet_destroy
 };
 
@@ -421,7 +478,7 @@ junq_transport *junq_transport_jnet_new(const junq_jnet_options *options)
     config.on_channel_message = junq_jnet_on_channel;
     config.bind_any = (options->bind_any != 0) ? 1u : 0u;
     if (options->use_mesh_routing != 0) {
-        config.routing = JNET_NODE_ROUTING_IRONWOOD_MESH;
+        config.routing = JNET_NODE_ROUTING_MESH;
     }
     /* Keep route convergence snappy for interactive messenger sessions. */
     config.announce_interval_ms = 1000;

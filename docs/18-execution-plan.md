@@ -35,11 +35,14 @@
    Для этого нужны: endpoint в подписанном descriptor/записи, ping/pong и
    latency-таблица, API динамического add/remove/list direct peers в
    jnet-адаптере и mesh-менеджер клеток. Ironwood (включая копию
-   `ironwood_mesh`) оставляем как отдельный legacy/fallback backend, но для
-   клеточной сети пишем свой link-state/distance-vector backend в jnet:
-   signed neighbor/link-state advertisements, Dijkstra по RTT, next-hop
-   таблица с гистерезисом, без root/parent и без churn; старый Ironwood не
-   изменяется.
+   `ironwood_mesh`) оставляем как отдельный legacy/fallback backend; для
+   клеточной сети добавлен свой link-state backend `mesh` в jnet
+   (link-state advertisements по прямым соседям, Dijkstra по стоимости
+   линков, next-hop forwarding, без root/parent). Уже добавлены descriptor
+   v3 с endpoint, ping/pong RTT, dynamic peer API и авто-выбор соседей по
+   RTT в junq_mesh. Осталось: подписывать LSA/защитить их от подмены,
+   добавить hysteresis/защиту связности при выборе клеток и проверить
+   auto-peer mesh на нескольких реальных хостах с `--advertise`.
 1. **Клиентское подключение к сети**: CLI-клиент пока использует локальный
    dev-beacon и ручной `--hop`; узлы запускаются с `require_pow=0`.
    Нужно: получать/проверять сетевой seed, выбирать маршрут по карте,

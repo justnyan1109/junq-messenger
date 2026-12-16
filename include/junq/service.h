@@ -121,6 +121,9 @@ typedef struct junq_service_config {
      * requires a direct descriptor).
      */
     int tofu_transitive;
+    /* Optional endpoint published in this service's signed descriptor. */
+    const char *advertise_host;
+    uint16_t advertise_port;
     /*
      * Optional descriptor allow-list. When require_peer_policy is set, a
      * descriptor is accepted only if node_id matches an entry and its roles
@@ -199,6 +202,8 @@ typedef struct junq_service_map_entry {
     uint64_t issued_ms;
     uint64_t expires_ms;
     uint64_t seq;
+    uint16_t port;
+    char host[JUNQ_DESCRIPTOR_HOST_MAX];
 } junq_service_map_entry;
 
 size_t junq_service_map_snapshot(const junq_service *service, uint64_t now_ms,
@@ -249,6 +254,14 @@ junq_status junq_service_request_map(junq_service *service,
  */
 junq_status junq_service_request_map_pow(junq_service *service,
                                          const junq_node_id *dst);
+
+/* Control-channel RTT probe and observed latency table. */
+junq_status junq_service_ping(junq_service *service,
+                              const junq_node_id *dst, uint64_t now_ms);
+junq_status junq_service_latency_get(const junq_service *service,
+                                     const junq_node_id *node_id,
+                                     uint64_t now_ms, uint32_t *out_rtt_ms,
+                                     uint64_t *out_sample_ms);
 
 /* Returns the current dynamic trust score for a peer, if any. */
 junq_status junq_service_reputation_get(

@@ -102,6 +102,27 @@ int main(void)
             junq_service_stats_get(services[0])->map_pow_rejected, 0u);
     }
 
+    /* Control ping/pong RTT table. */
+    junq_manual_clock_set(&manual, 3000u);
+    JUNQ_TEST_CHECK_EQ(junq_service_ping(services[1], &ids[0], 3000u),
+                       JUNQ_OK);
+    (void)junq_transport_poll(transports[0], 3000u, 64u);
+    manual.now_ms = 3030u;
+    (void)junq_transport_poll(transports[1], 3030u, 64u);
+    {
+        uint32_t rtt = 0u;
+        uint64_t sample = 0u;
+
+        JUNQ_TEST_CHECK_EQ(junq_service_latency_get(services[1], &ids[0],
+                                                    3030u, &rtt, &sample),
+                           JUNQ_OK);
+        JUNQ_TEST_CHECK_EQ(rtt, 30u);
+        JUNQ_TEST_CHECK_EQ(sample, 3030u);
+        JUNQ_TEST_CHECK_EQ(junq_service_latency_get(services[1], &ids[1],
+                                                    3030u, &rtt, &sample),
+                           JUNQ_ERR_NOT_FOUND);
+    }
+
     /* A payload claiming an easier difficulty must be rejected. */
     memset(bad, 0, sizeof(bad));
     bad[0] = 'J';

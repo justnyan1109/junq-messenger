@@ -27,6 +27,23 @@ int main(void)
     JUNQ_TEST_CHECK_EQ(descriptor.issued_ms, 1000u);
     JUNQ_TEST_CHECK_EQ(descriptor.expires_ms, 5000u);
     JUNQ_TEST_CHECK_EQ(descriptor.seq, 42u);
+    JUNQ_TEST_CHECK_EQ(descriptor.port, 0u);
+    JUNQ_TEST_CHECK_EQ(descriptor.host[0], '\0');
+    {
+        uint8_t endpoint_data[JUNQ_DESCRIPTOR_SIZE];
+
+        JUNQ_TEST_CHECK_EQ(junq_descriptor_create_v3(
+                               &identity, &node_id, JUNQ_ROLE_RELAY, 1000u,
+                               5000u, 43u, "vps.example.org", 19000u,
+                               endpoint_data),
+                           JUNQ_OK);
+        JUNQ_TEST_CHECK_EQ(junq_descriptor_verify(endpoint_data, 2000u,
+                                                  &descriptor),
+                           JUNQ_OK);
+        JUNQ_TEST_CHECK_EQ(descriptor.seq, 43u);
+        JUNQ_TEST_CHECK_EQ(descriptor.port, 19000u);
+        JUNQ_TEST_CHECK(strcmp(descriptor.host, "vps.example.org") == 0);
+    }
     JUNQ_TEST_CHECK_EQ(junq_descriptor_create(&identity, &node_id,
                                               JUNQ_ROLE_RELAY, 1000u, 5000u,
                                               data),
