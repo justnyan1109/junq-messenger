@@ -323,6 +323,7 @@ static int run_node(const char *dir, const char *passphrase, int listen,
     transport_options.bind_any = bind_any;
     transport_options.peers = jnet_peers;
     transport_options.peer_count = peer_count;
+    transport_options.use_mesh_routing = 1;
     transport = junq_transport_jnet_new(&transport_options);
     if (transport == NULL) {
         fprintf(stderr, "cannot create jnet transport\n");

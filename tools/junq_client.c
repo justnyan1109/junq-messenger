@@ -368,6 +368,7 @@ static int send_message(const char *dir, const char *passphrase,
     transport_options.roles = JUNQ_ROLE_CLIENT;
     transport_options.peers = &peer;
     transport_options.peer_count = 1u;
+    transport_options.use_mesh_routing = 1;
     transport = junq_transport_jnet_new(&transport_options);
     if (transport == NULL) {
         fprintf(stderr, "cannot create transport\n");
@@ -572,6 +573,7 @@ static int chat_mode(const char *dir, const char *passphrase,
     transport_options.roles = JUNQ_ROLE_CLIENT;
     transport_options.peers = &peer;
     transport_options.peer_count = 1u;
+    transport_options.use_mesh_routing = 1;
     transport = junq_transport_jnet_new(&transport_options);
     if (transport == NULL) {
         fprintf(stderr, "cannot create transport\n");

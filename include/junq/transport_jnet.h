@@ -48,6 +48,8 @@ typedef struct junq_jnet_options {
     const junq_jnet_peer *peers;
     size_t peer_count;
     junq_role_flags roles;
+    /* 1 selects jnet's separate ironwood_mesh backend (sticky parents). */
+    int use_mesh_routing;
 } junq_jnet_options;
 
 /* Fills options with client defaults: no listener, no peers, ephemeral key. */

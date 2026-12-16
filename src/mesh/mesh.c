@@ -17,6 +17,7 @@ typedef struct junq_mesh_peer {
     int bootstrap;
     int active;    /* confirmed service peer: constant traffic applies */
     int reachable; /* seen in service map, bootstrap or transport map */
+    int neighbor;  /* selected sparse overlay neighbour */
     junq_node_id node_id;
     size_t queue_head;
     size_t queue_count;
@@ -34,6 +35,7 @@ struct junq_mesh {
     uint64_t tick_ms;
     uint64_t descriptor_interval_ms;
     uint32_t cells_per_peer;
+    uint32_t neighbor_count;
     uint32_t cell_size;
     int descriptor_sync_enabled;
     int constant_traffic_enabled;
@@ -189,7 +191,7 @@ static junq_status junq_mesh_transport_send_impl(junq_mesh *mesh,
             return JUNQ_ERR_LIMIT;
         }
         peer = junq_mesh_peer_find(mesh, dst);
-        if (peer != NULL && peer->active) {
+        if (peer != NULL && peer->active && peer->neighbor) {
             size_t tail;
 
             if (peer->queue_count >= JUNQ_MESH_MAX_QUEUE) {
@@ -216,6 +218,84 @@ static int junq_mesh_service_role(junq_role_flags roles)
                      JUNQ_ROLE_STORAGE | JUNQ_ROLE_BEACON)) != 0u;
 }
 
+static void junq_mesh_mark_neighbor(junq_mesh *mesh,
+                                    const junq_node_id *id)
+{
+    junq_mesh_peer *peer = junq_mesh_peer_find(mesh, id);
+
+    if (peer != NULL && peer->active) {
+        peer->neighbor = 1;
+    }
+}
+
+static void junq_mesh_select_neighbors(junq_mesh *mesh,
+                                       const junq_node_id *local_id)
+{
+    junq_node_id ids[JUNQ_MESH_MAX_PEERS + 1u];
+    size_t total = 0u;
+    size_t i;
+    size_t j;
+    size_t local_index = 0u;
+    uint32_t half;
+
+    for (i = 0u; i < JUNQ_MESH_MAX_PEERS; i++) {
+        mesh->peers[i].neighbor = 0;
+    }
+    if (local_id == NULL) {
+        return;
+    }
+    ids[total++] = *local_id;
+    for (i = 0u; i < JUNQ_MESH_MAX_PEERS; i++) {
+        if (mesh->peers[i].used && mesh->peers[i].active) {
+            ids[total++] = mesh->peers[i].node_id;
+        }
+    }
+    if (total <= 1u) {
+        return;
+    }
+    /* Deterministic node-id ring: same view of the map gives the same cells. */
+    for (i = 1u; i < total; i++) {
+        junq_node_id item = ids[i];
+
+        j = i;
+        while (j > 0u &&
+               memcmp(ids[j - 1u].bytes, item.bytes, JUNQ_NODE_ID_SIZE) > 0) {
+            ids[j] = ids[j - 1u];
+            j--;
+        }
+        ids[j] = item;
+    }
+    for (i = 0u; i < total; i++) {
+        if (junq_node_id_equal(&ids[i], local_id)) {
+            local_index = i;
+            break;
+        }
+    }
+    if (total <= (size_t)mesh->neighbor_count + 1u) {
+        for (i = 0u; i < total; i++) {
+            if (i != local_index) {
+                junq_mesh_mark_neighbor(mesh, &ids[i]);
+            }
+        }
+        return;
+    }
+    half = mesh->neighbor_count / 2u;
+    for (i = 1u; i <= half; i++) {
+        junq_mesh_mark_neighbor(mesh,
+                                &ids[(local_index + total - i) % total]);
+        junq_mesh_mark_neighbor(mesh, &ids[(local_index + i) % total]);
+    }
+    if ((mesh->neighbor_count & 1u) != 0u) {
+        size_t chord = total / 2u;
+
+        if (chord == 0u) {
+            chord = 1u;
+        }
+        junq_mesh_mark_neighbor(mesh,
+                                &ids[(local_index + chord) % total]);
+    }
+}
+
 static void junq_mesh_refresh_peers(junq_mesh *mesh, uint64_t now_ms)
 {
     junq_service_map_entry entries[JUNQ_MESH_MAP_SCAN];
@@ -227,65 +307,76 @@ static void junq_mesh_refresh_peers(junq_mesh *mesh, uint64_t now_ms)
         if (mesh->peers[i].used) {
             mesh->peers[i].reachable = mesh->peers[i].bootstrap ? 1 : 0;
             mesh->peers[i].active = mesh->peers[i].bootstrap ? 1 : 0;
+            mesh->peers[i].neighbor = 0;
         }
-    }
-    if (mesh->service == NULL) {
-        return;
     }
     local_id = junq_transport_local_id(mesh->underlying);
-    count = junq_service_map_snapshot(mesh->service, now_ms, entries,
-                                      JUNQ_MESH_MAP_SCAN);
-    if (count > JUNQ_MESH_MAP_SCAN) {
-        count = JUNQ_MESH_MAP_SCAN;
-    }
-    for (i = 0u; i < count; i++) {
-        junq_mesh_peer *peer;
-
-        if (entries[i].local ||
-            (local_id != NULL &&
-             junq_node_id_equal(&entries[i].node_id, local_id)) ||
-            !junq_mesh_service_role(entries[i].roles)) {
-            continue;
+    if (mesh->service != NULL) {
+        count = junq_service_map_snapshot(mesh->service, now_ms, entries,
+                                          JUNQ_MESH_MAP_SCAN);
+        if (count > JUNQ_MESH_MAP_SCAN) {
+            count = JUNQ_MESH_MAP_SCAN;
         }
-        peer = junq_mesh_peer_add(mesh, &entries[i].node_id, 0);
-        if (peer != NULL) {
-            peer->reachable = 1;
-            peer->active = 1;
-        }
-    }
-    /*
-     * Also seed/refresh discovery peers from the underlying transport map so
-     * quiet nodes with no service-map entries yet are found over jnet's own
-     * route announcements. Peers with unknown transport flags are only
-     * descriptor-sync candidates until a signed service descriptor confirms
-     * them; clients are skipped when flags identify them as client-only.
-     */
-    {
-        junq_map_entry transport_entries[JUNQ_MAX_PEERS];
-        size_t transport_count = junq_transport_map_snapshot(
-            mesh->underlying, transport_entries, JUNQ_MAX_PEERS);
-
-        for (i = 0u; i < transport_count; i++) {
+        for (i = 0u; i < count; i++) {
             junq_mesh_peer *peer;
 
-            if (local_id != NULL &&
-                junq_node_id_equal(&transport_entries[i].node_id,
-                                   local_id)) {
+            if (entries[i].local ||
+                (local_id != NULL &&
+                 junq_node_id_equal(&entries[i].node_id, local_id)) ||
+                !junq_mesh_service_role(entries[i].roles)) {
                 continue;
             }
-            if (transport_entries[i].flags != 0u &&
-                !junq_mesh_service_role(transport_entries[i].flags)) {
-                continue;
-            }
-            peer = junq_mesh_peer_add(mesh, &transport_entries[i].node_id,
-                                      0);
+            peer = junq_mesh_peer_add(mesh, &entries[i].node_id, 0);
             if (peer != NULL) {
                 peer->reachable = 1;
-                if (peer->bootstrap) {
-                    peer->active = 1;
+                peer->active = 1;
+            }
+        }
+        /*
+         * Also seed/refresh discovery peers from the underlying transport map
+         * so quiet nodes with no service-map entries yet are found over jnet's
+         * route announcements. Unknown-flag peers are descriptor-sync
+         * candidates until a signed service descriptor confirms them.
+         */
+        {
+            junq_map_entry transport_entries[JUNQ_MAX_PEERS];
+            size_t transport_count = junq_transport_map_snapshot(
+                mesh->underlying, transport_entries, JUNQ_MAX_PEERS);
+
+            for (i = 0u; i < transport_count; i++) {
+                junq_mesh_peer *peer;
+
+                if (local_id != NULL &&
+                    junq_node_id_equal(&transport_entries[i].node_id,
+                                       local_id)) {
+                    continue;
+                }
+                if (transport_entries[i].flags != 0u &&
+                    !junq_mesh_service_role(transport_entries[i].flags)) {
+                    continue;
+                }
+                peer = junq_mesh_peer_add(mesh,
+                                          &transport_entries[i].node_id, 0);
+                if (peer != NULL) {
+                    peer->reachable = 1;
+                    if (peer->bootstrap) {
+                        peer->active = 1;
+                    }
                 }
             }
         }
+    }
+    junq_mesh_select_neighbors(mesh, local_id);
+    {
+        size_t neighbors = 0u;
+
+        for (i = 0u; i < JUNQ_MESH_MAX_PEERS; i++) {
+            if (mesh->peers[i].used && mesh->peers[i].active &&
+                mesh->peers[i].neighbor) {
+                neighbors++;
+            }
+        }
+        mesh->stats.neighbors = neighbors;
     }
 }
 
@@ -293,6 +384,7 @@ static void junq_mesh_sync_descriptors(junq_mesh *mesh, uint64_t now_ms)
 {
     size_t i;
     size_t active = 0u;
+    size_t neighbors = 0u;
 
     if (mesh->service == NULL) {
         return;
@@ -305,6 +397,15 @@ static void junq_mesh_sync_descriptors(junq_mesh *mesh, uint64_t now_ms)
         }
         if (peer->active) {
             active++;
+            if (peer->neighbor) {
+                neighbors++;
+            }
+        }
+        /* Gossip along selected neighbours plus still-unconfirmed discovery
+         * candidates; confirmed non-neighbours receive descriptors through
+         * their neighbours' caches. */
+        if (!peer->neighbor && !(peer->reachable && !peer->active)) {
+            continue;
         }
         (void)junq_service_publish_descriptor(mesh->service, &peer->node_id,
                                               now_ms);
@@ -312,6 +413,7 @@ static void junq_mesh_sync_descriptors(junq_mesh *mesh, uint64_t now_ms)
                                                now_ms);
     }
     mesh->stats.active_peers = active;
+    mesh->stats.neighbors = neighbors;
     mesh->stats.descriptor_rounds++;
 }
 
@@ -390,7 +492,7 @@ static void junq_mesh_send_tick(junq_mesh *mesh, uint64_t now_ms)
         uint8_t slot_byte = 0u;
         uint32_t real_slot;
 
-        if (!peer->used || !peer->active) {
+        if (!peer->used || !peer->active || !peer->neighbor) {
             continue;
         }
         (void)junq_random(&slot_byte, 1u);
@@ -451,6 +553,10 @@ junq_mesh *junq_mesh_new(const junq_mesh_config *config)
         config->cell_size != JUNQ_CELL_MAX_SIZE) {
         return NULL;
     }
+    if (config->neighbor_count != 0u &&
+        (config->neighbor_count < 3u || config->neighbor_count > 5u)) {
+        return NULL;
+    }
     mesh = (junq_mesh *)calloc(1u, sizeof(*mesh));
     if (mesh == NULL) {
         return NULL;
@@ -469,6 +575,8 @@ junq_mesh *junq_mesh_new(const junq_mesh_config *config)
             : JUNQ_MESH_DEFAULT_DESCRIPTOR_INTERVAL_MS;
     mesh->cells_per_peer =
         config->cells_per_peer != 0u ? config->cells_per_peer : 1u;
+    mesh->neighbor_count =
+        config->neighbor_count != 0u ? config->neighbor_count : 4u;
     mesh->cell_size = config->cell_size != 0u ? config->cell_size
                                               : JUNQ_MESH_DEFAULT_CELL_SIZE;
     mesh->descriptor_sync_enabled =
@@ -580,6 +688,23 @@ size_t junq_mesh_peer_count(const junq_mesh *mesh)
     }
     for (i = 0u; i < JUNQ_MESH_MAX_PEERS; i++) {
         if (mesh->peers[i].used && mesh->peers[i].active) {
+            count++;
+        }
+    }
+    return count;
+}
+
+size_t junq_mesh_neighbor_count(const junq_mesh *mesh)
+{
+    size_t count = 0u;
+    size_t i;
+
+    if (mesh == NULL) {
+        return 0u;
+    }
+    for (i = 0u; i < JUNQ_MESH_MAX_PEERS; i++) {
+        if (mesh->peers[i].used && mesh->peers[i].active &&
+            mesh->peers[i].neighbor) {
             count++;
         }
     }

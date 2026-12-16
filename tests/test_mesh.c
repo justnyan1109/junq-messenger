@@ -474,9 +474,97 @@ static int test_constant_mesh_traffic(void)
     return 0;
 }
 
+static int test_sparse_neighbor_degree(void)
+{
+    enum { N = 6 };
+    junq_role_flags roles = JUNQ_ROLE_FEDERATION | JUNQ_ROLE_RELAY;
+    junq_loopback_net *net;
+    junq_node_id ids[N];
+    junq_identity identities[N];
+    junq_transport *raw[N];
+    junq_transport *wrappers[N];
+    junq_mesh *mesh[N];
+    junq_manual_clock manual;
+    junq_clock clock;
+    size_t i;
+
+    junq_manual_clock_init(&manual, 0u);
+    JUNQ_TEST_CHECK_EQ(junq_manual_clock_as_clock(&manual, &clock), JUNQ_OK);
+    memset(raw, 0, sizeof(raw));
+    memset(wrappers, 0, sizeof(wrappers));
+    memset(mesh, 0, sizeof(mesh));
+    memset(identities, 0, sizeof(identities));
+    JUNQ_TEST_CHECK_EQ(junq_crypto_init(), JUNQ_OK);
+    net = junq_loopback_net_new(8u);
+    JUNQ_TEST_CHECK(net != NULL);
+    if (net == NULL) {
+        return 1;
+    }
+    for (i = 0u; i < N; i++) {
+        ids[i] = make_id((uint8_t)(0x40u + i));
+        JUNQ_TEST_CHECK_EQ(junq_identity_generate(&identities[i]), JUNQ_OK);
+        raw[i] = junq_loopback_transport_new(net, &ids[i], roles);
+        JUNQ_TEST_CHECK(raw[i] != NULL);
+    }
+    for (i = 0u; i < N; i++) {
+        junq_node_id peers[N - 1u];
+        junq_mesh_config mesh_config;
+        size_t p = 0u;
+        size_t j;
+
+        for (j = 0u; j < N; j++) {
+            if (j != i) {
+                peers[p++] = ids[j];
+            }
+        }
+        memset(&mesh_config, 0, sizeof(mesh_config));
+        mesh_config.transport = raw[i];
+        mesh_config.bootstrap_peers = peers;
+        mesh_config.bootstrap_peer_count = p;
+        mesh_config.tick_ms = 1000u;
+        mesh_config.cells_per_peer = 1u;
+        mesh_config.neighbor_count = 4u;
+        mesh_config.cell_size = 16384u;
+        mesh_config.disable_descriptor_sync = 1;
+        mesh[i] = junq_mesh_new(&mesh_config);
+        JUNQ_TEST_CHECK(mesh[i] != NULL);
+        wrappers[i] = junq_mesh_transport(mesh[i]);
+        JUNQ_TEST_CHECK(wrappers[i] != NULL);
+    }
+    pump(wrappers, N, &manual, 0u, 2u);
+    pump(wrappers, N, &manual, 1000u, 2u);
+    for (i = 0u; i < N; i++) {
+        const junq_mesh_stats *stats = junq_mesh_stats_get(mesh[i]);
+
+        JUNQ_TEST_CHECK_EQ(junq_mesh_peer_count(mesh[i]), N - 1u);
+        JUNQ_TEST_CHECK_EQ(junq_mesh_neighbor_count(mesh[i]), 4u);
+        JUNQ_TEST_CHECK_EQ(stats->neighbors, 4u);
+        JUNQ_TEST_CHECK_EQ(stats->cells_sent, 4u);
+        JUNQ_TEST_CHECK_EQ(stats->cover_sent, 4u);
+    }
+    {
+        junq_mesh_config bad;
+
+        memset(&bad, 0, sizeof(bad));
+        bad.transport = raw[0];
+        bad.neighbor_count = 2u;
+        JUNQ_TEST_CHECK(junq_mesh_new(&bad) == NULL);
+        bad.neighbor_count = 6u;
+        JUNQ_TEST_CHECK(junq_mesh_new(&bad) == NULL);
+    }
+    for (i = 0u; i < N; i++) {
+        junq_mesh_free(mesh[i]);
+        junq_transport_destroy(raw[i]);
+        junq_identity_clear(&identities[i]);
+    }
+    junq_loopback_net_free(net);
+    return 0;
+}
+
 int main(void)
 {
     (void)test_full_map();
     (void)test_constant_mesh_traffic();
+    (void)test_sparse_neighbor_degree();
     return junq_test_finish("test_mesh");
 }

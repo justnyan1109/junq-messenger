@@ -31,6 +31,7 @@ typedef struct junq_mesh_stats {
     uint64_t queue_drops;
     uint64_t descriptor_rounds;
     size_t active_peers;
+    size_t neighbors;
 } junq_mesh_stats;
 
 typedef struct junq_mesh_config {
@@ -39,6 +40,12 @@ typedef struct junq_mesh_config {
     size_t bootstrap_peer_count;
     uint64_t tick_ms;            /* 0 => 250 ms */
     uint32_t cells_per_peer;     /* cells per peer per tick, 1..16; 0 => 1 */
+    /*
+     * Sparse overlay degree: each node sends constant traffic only to this
+     * many selected service neighbours (3, 4 or 5; 0 selects 4). The full
+     * service map is still replicated by descriptor gossip over the mesh.
+     */
+    uint32_t neighbor_count;
     uint32_t cell_size;          /* 0 => 16384; must be a valid policy size */
     uint64_t descriptor_interval_ms; /* 0 => 1000 ms */
     uint8_t disable_descriptor_sync;  /* default: sync enabled */
@@ -70,6 +77,7 @@ void junq_mesh_attach(junq_mesh *mesh, junq_service *service);
 junq_status junq_mesh_tick(junq_mesh *mesh, uint64_t now_ms);
 const junq_mesh_stats *junq_mesh_stats_get(const junq_mesh *mesh);
 size_t junq_mesh_peer_count(const junq_mesh *mesh);
+size_t junq_mesh_neighbor_count(const junq_mesh *mesh);
 
 #ifdef __cplusplus
 }
