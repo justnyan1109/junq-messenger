@@ -242,9 +242,14 @@ static int run_node(const char *dir, const char *passphrase, int listen,
     junq_jnet_peer jnet_peers[MAX_PEERS];
     char peer_hosts[MAX_PEERS][256];
     junq_transport *transport;
-    junq_service *service;
+    junq_transport *mesh_transport;
+    junq_mesh *mesh = NULL;
+    junq_service *service = NULL;
     junq_service_config service_config;
+    junq_mesh_config mesh_config;
     junq_jnet_options transport_options;
+    junq_node_id bootstrap[MAX_PEERS];
+    size_t bootstrap_count = 0u;
     node_ctx ctx;
     junq_clock clock;
     uint16_t bound_port = 0u;
@@ -303,13 +308,42 @@ static int run_node(const char *dir, const char *passphrase, int listen,
         }
     }
 
+    {
+        junq_map_entry entries[16];
+        const junq_node_id *self_id = junq_transport_local_id(transport);
+        size_t map_count = junq_transport_map_snapshot(transport, entries,
+                                                       16u);
+
+        for (i = 0u; i < map_count && bootstrap_count < MAX_PEERS; i++) {
+            if (self_id == NULL ||
+                !junq_node_id_equal(&entries[i].node_id, self_id)) {
+                bootstrap[bootstrap_count++] = entries[i].node_id;
+            }
+        }
+    }
+    memset(&mesh_config, 0, sizeof(mesh_config));
+    mesh_config.transport = transport;
+    mesh_config.bootstrap_peers = bootstrap;
+    mesh_config.bootstrap_peer_count = bootstrap_count;
+    mesh = junq_mesh_new(&mesh_config);
+    if (mesh == NULL) {
+        fprintf(stderr, "cannot create mesh\n");
+        goto cleanup_transport;
+    }
+    mesh_transport = junq_mesh_transport(mesh);
+    if (mesh_transport == NULL) {
+        fprintf(stderr, "cannot create mesh transport\n");
+        goto cleanup_mesh;
+    }
+
     memset(&service_config, 0, sizeof(service_config));
     service_config.identity = &junq_id;
-    service_config.transport = transport;
+    service_config.transport = mesh_transport;
     service_config.roles = JUNQ_ROLE_RELAY;
     service_config.require_pow = 0;
     service_config.allow_transitive_descriptors = 1;
     service_config.tofu_trust = 1;
+    service_config.tofu_transitive = 1;
     service_config.on_envelope = on_envelope;
     service_config.ctx = &ctx;
     if (trusted_entry != NULL) {
@@ -320,7 +354,7 @@ static int run_node(const char *dir, const char *passphrase, int listen,
         if (colon == NULL ||
             (size_t)(colon - trusted_entry) != JUNQ_NODE_ID_HEX_SIZE) {
             fprintf(stderr, "bad --trusted-entry (want NODE_HEX:PUB_FILE)\n");
-            goto cleanup_transport;
+            goto cleanup_mesh;
         }
         memcpy(node_hex, trusted_entry, JUNQ_NODE_ID_HEX_SIZE);
         node_hex[JUNQ_NODE_ID_HEX_SIZE] = '\0';
@@ -328,7 +362,7 @@ static int run_node(const char *dir, const char *passphrase, int listen,
                                   node_hex) != JUNQ_OK ||
             junq_identity_public_load(colon + 1, &pub) != JUNQ_OK) {
             fprintf(stderr, "bad --trusted-entry node or pub file\n");
-            goto cleanup_transport;
+            goto cleanup_mesh;
         }
         service_config.trusted_entry.enabled = 1;
         memcpy(service_config.trusted_entry.sign_pk, pub.sign_pk,
@@ -339,8 +373,9 @@ static int run_node(const char *dir, const char *passphrase, int listen,
     service = junq_service_new(&service_config);
     if (service == NULL) {
         fprintf(stderr, "cannot create service\n");
-        goto cleanup_transport;
+        goto cleanup_mesh;
     }
+    junq_mesh_attach(mesh, service);
 
     {
         char hex[JUNQ_NODE_ID_TEXT_SIZE];
@@ -369,18 +404,34 @@ static int run_node(const char *dir, const char *passphrase, int listen,
             if (junq_clock_now_ms(&clock, &now_ms) != JUNQ_OK) {
                 break;
             }
-            (void)junq_transport_poll(transport, now_ms, 64u);
+            (void)junq_transport_poll(mesh_transport, now_ms, 64u);
             stats = junq_service_stats_get(service);
             if (stats != NULL &&
                 now_ms >= last_stats_ms + 30000u) {
                 junq_map_entry entries[16];
                 size_t map_count =
                     junq_transport_map_snapshot(transport, entries, 16u);
+                const junq_mesh_stats *mesh_stats =
+                    junq_mesh_stats_get(mesh);
+                size_t service_map_count =
+                    junq_service_map_snapshot(service, now_ms, NULL, 0u);
 
-                printf("stats: peers=%zu cells_rx=%llu delivered=%llu "
-                       "circuit_setups=%llu circuit_cells=%llu "
-                       "circuit_drops=%llu descriptor=%llu\n",
-                       map_count,
+                printf("stats: peers=%zu service_map=%zu "
+                       "mesh_peers=%zu cells_tx=%llu real=%llu cover=%llu "
+                       "cells_rx=%llu delivered=%llu circuit_setups=%llu "
+                       "circuit_cells=%llu circuit_drops=%llu "
+                       "descriptor=%llu\n",
+                       map_count, service_map_count,
+                       junq_mesh_peer_count(mesh),
+                       mesh_stats != NULL
+                           ? (unsigned long long)mesh_stats->cells_sent
+                           : 0ull,
+                       mesh_stats != NULL
+                           ? (unsigned long long)mesh_stats->real_sent
+                           : 0ull,
+                       mesh_stats != NULL
+                           ? (unsigned long long)mesh_stats->cover_sent
+                           : 0ull,
                        (unsigned long long)stats->cells_rx,
                        (unsigned long long)stats->delivered,
                        (unsigned long long)stats->circuit_setups,
@@ -410,6 +461,8 @@ static int run_node(const char *dir, const char *passphrase, int listen,
 
 cleanup_service:
     junq_service_free(service);
+cleanup_mesh:
+    junq_mesh_free(mesh);
 cleanup_transport:
     junq_transport_destroy(transport);
 cleanup_ids:

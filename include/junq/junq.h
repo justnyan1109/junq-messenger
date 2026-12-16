@@ -15,6 +15,7 @@
 #include "junq/identity.h"
 #include "junq/identity_file.h"
 #include "junq/map.h"
+#include "junq/mesh.h"
 #include "junq/node_id.h"
 #include "junq/onion.h"
 #include "junq/policy.h"

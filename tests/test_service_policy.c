@@ -38,6 +38,9 @@ int main(void)
                        JUNQ_OK);
     JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.tofu", "1"),
                        JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.tofu_transitive",
+                                       "1"),
+                       JUNQ_OK);
     JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.min_score", "2"),
                        JUNQ_OK);
     JUNQ_TEST_CHECK_EQ(junq_config_set(&config, "trust.initial_score", "3"),
@@ -58,6 +61,7 @@ int main(void)
     JUNQ_TEST_CHECK_EQ(store.require_peer_policy, 1);
     JUNQ_TEST_CHECK_EQ(store.allow_transitive_descriptors, 1);
     JUNQ_TEST_CHECK_EQ(store.tofu_trust, 1);
+    JUNQ_TEST_CHECK_EQ(store.tofu_transitive, 1);
     JUNQ_TEST_CHECK_EQ(store.trust_min_score, 2u);
     JUNQ_TEST_CHECK_EQ(store.trust_initial_score, 3u);
     JUNQ_TEST_CHECK_EQ(store.trust_penalty, 4u);

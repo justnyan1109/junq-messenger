@@ -111,6 +111,10 @@ junq_status junq_service_policy_load(junq_service_policy_store *store,
     if (junq_config_get_bool(config, "trust.tofu", &value) == JUNQ_OK) {
         parsed.tofu_trust = value ? 1 : 0;
     }
+    if (junq_config_get_bool(config, "trust.tofu_transitive", &value) ==
+        JUNQ_OK) {
+        parsed.tofu_transitive = value ? 1 : 0;
+    }
     if (junq_config_get_u32(config, "trust.min_score", &u32) == JUNQ_OK) {
         parsed.trust_min_score = u32;
     }

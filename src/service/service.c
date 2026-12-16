@@ -73,6 +73,7 @@ struct junq_service {
     uint32_t allowed_onion_kems;
     junq_service_trusted_entry trusted_entry;
     int allow_transitive_descriptors;
+    int tofu_transitive;
     junq_service_peer_policy peer_policies[JUNQ_SERVICE_MAX_PEER_POLICIES];
     size_t peer_policy_count;
     int require_peer_policy;
@@ -670,6 +671,57 @@ junq_status junq_service_descriptor_get(
 {
     return junq_service_descriptor_get_ex(service, node_id, now_ms, out,
                                           NULL);
+}
+
+size_t junq_service_map_snapshot(const junq_service *service, uint64_t now_ms,
+                                 junq_service_map_entry *out, size_t max)
+{
+    const junq_node_id *local_id;
+    size_t total = 0u;
+    size_t i;
+
+    if (service == NULL) {
+        return 0u;
+    }
+    if (out == NULL || max == 0u) {
+        max = 0u;
+        out = NULL;
+    }
+    local_id = junq_transport_local_id(service->transport);
+    if (local_id != NULL) {
+        if (out != NULL && total < max) {
+            memset(&out[total], 0, sizeof(out[total]));
+            out[total].node_id = *local_id;
+            out[total].roles = service->roles;
+            out[total].direct = 1;
+            out[total].local = 1;
+            out[total].issued_ms = 0u;
+            out[total].expires_ms = UINT64_MAX;
+        }
+        total++;
+    }
+    for (i = 0u; i < JUNQ_SERVICE_MAX_DESCRIPTORS; i++) {
+        const junq_service_descriptor_entry *entry = &service->descriptors[i];
+
+        if (!entry->used || now_ms > entry->expires_ms) {
+            continue;
+        }
+        if (local_id != NULL &&
+            junq_node_id_equal(local_id, &entry->descriptor.node_id)) {
+            continue;
+        }
+        if (out != NULL && total < max) {
+            memset(&out[total], 0, sizeof(out[total]));
+            out[total].node_id = entry->descriptor.node_id;
+            out[total].roles = entry->descriptor.roles;
+            out[total].direct = entry->direct;
+            out[total].local = 0;
+            out[total].issued_ms = entry->descriptor.issued_ms;
+            out[total].expires_ms = entry->expires_ms;
+        }
+        total++;
+    }
+    return total;
 }
 
 static void junq_service_descriptor_remove(
@@ -1687,7 +1739,8 @@ static void junq_service_recv(void *ctx, const junq_node_id *src,
 
                 if (junq_service_descriptor_allowed(service, &descriptor) &&
                     junq_service_reputation_permits(
-                        service, &descriptor.node_id, now_ms, direct,
+                        service, &descriptor.node_id, now_ms,
+                        direct || service->tofu_transitive,
                         descriptor.roles) &&
                     (direct || service->allow_transitive_descriptors)) {
                     junq_service_descriptor_store(service, &descriptor, data,
@@ -1762,6 +1815,7 @@ junq_service *junq_service_new(const junq_service_config *config)
     service->trusted_entry = config->trusted_entry;
     service->allow_transitive_descriptors =
         (config->allow_transitive_descriptors != 0) ? 1 : 0;
+    service->tofu_transitive = (config->tofu_transitive != 0) ? 1 : 0;
     if (config->peer_policy_count > JUNQ_SERVICE_MAX_PEER_POLICIES ||
         (config->peer_policy_count != 0u && config->peer_policies == NULL)) {
         junq_secure_zero(&service->identity, sizeof(service->identity));

@@ -101,6 +101,13 @@ typedef struct junq_service_config {
     junq_service_trusted_entry trusted_entry;
     int allow_transitive_descriptors;
     /*
+     * Allow TOFU pinning of valid forwarded descriptors as well as direct
+     * ones. This populates the service map from gossip without making the
+     * forwarded node eligible as an admission-verified relay (admission still
+     * requires a direct descriptor).
+     */
+    int tofu_transitive;
+    /*
      * Optional descriptor allow-list. When require_peer_policy is set, a
      * descriptor is accepted only if node_id matches an entry and its roles
      * contain required_roles.
@@ -147,6 +154,23 @@ junq_status junq_service_publish_descriptor(junq_service *service,
 junq_status junq_service_descriptor_get(
     const junq_service *service, const junq_node_id *node_id,
     uint64_t now_ms, junq_service_descriptor *out);
+
+/*
+ * Full service-node map view: local node first (local=1) followed by all live
+ * remote descriptors. Returns the total number of live entries; writes at most
+ * max entries to out. out may be NULL when max==0 to query the count.
+ */
+typedef struct junq_service_map_entry {
+    junq_node_id node_id;
+    junq_role_flags roles;
+    int direct;  /* received directly from the node itself */
+    int local;   /* this service's own entry */
+    uint64_t issued_ms;
+    uint64_t expires_ms;
+} junq_service_map_entry;
+
+size_t junq_service_map_snapshot(const junq_service *service, uint64_t now_ms,
+                                 junq_service_map_entry *out, size_t max);
 
 /* Same, plus direct=1 for a directly received descriptor. */
 junq_status junq_service_descriptor_get_ex(

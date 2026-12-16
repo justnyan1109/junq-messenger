@@ -38,6 +38,7 @@ add_library(junq_core STATIC
     src/client/client.c
     src/circuit/circuit_wire.c
     src/cover/cover.c
+    src/mesh/mesh.c
     src/net/node_id.c
     src/net/descriptor.c
     src/net/roles.c
@@ -124,6 +125,7 @@ if(JUNQ_BUILD_TESTS)
         tests/test_pow.c
         tests/test_beacon.c
         tests/test_e2e_onion.c
+        tests/test_mesh.c
     )
 
     foreach(test_source IN LISTS JUNQ_TEST_SOURCES)

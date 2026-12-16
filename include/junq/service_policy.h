@@ -19,6 +19,7 @@ typedef struct junq_service_policy_store {
     int require_peer_policy;
     int allow_transitive_descriptors;
     int tofu_trust;
+    int tofu_transitive;
     uint32_t trust_min_score;
     uint32_t trust_initial_score;
     uint32_t trust_penalty;
@@ -32,6 +33,7 @@ void junq_service_policy_store_init(junq_service_policy_store *store);
  *   trust.require_peer_policy = 0|1
  *   trust.allow_transitive   = 0|1
  *   trust.tofu               = 0|1
+ *   trust.tofu_transitive    = 0|1
  *   trust.min_score          = u32
  *   trust.initial_score      = u32
  *   trust.penalty            = u32
