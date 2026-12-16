@@ -144,7 +144,8 @@ static void beacon_noop(void *ctx, const uint8_t *data, size_t len)
     (void)len;
 }
 
-static junq_beacon *make_dev_beacon(const junq_node_id *node_id)
+static junq_beacon *make_dev_beacon(const junq_node_id *node_id,
+                                   const junq_identity *identity)
 {
     junq_beacon_config config;
     junq_beacon *beacon;
@@ -152,6 +153,7 @@ static junq_beacon *make_dev_beacon(const junq_node_id *node_id)
     if (junq_beacon_config_default(node_id, &config) != JUNQ_OK) {
         return NULL;
     }
+    config.identity = identity;
     config.epoch_ms = 1000u;
     config.threshold = 1u;
     config.max_participants = 1u;
@@ -371,7 +373,7 @@ static int send_message(const char *dir, const char *passphrase,
         fprintf(stderr, "cannot create transport\n");
         goto cleanup_ids;
     }
-    beacon = make_dev_beacon(junq_transport_local_id(transport));
+    beacon = make_dev_beacon(junq_transport_local_id(transport), &junq_id);
     if (beacon == NULL) {
         fprintf(stderr, "cannot create dev beacon\n");
         goto cleanup;
@@ -573,7 +575,7 @@ static int chat_mode(const char *dir, const char *passphrase,
         fprintf(stderr, "cannot create transport\n");
         goto cleanup_ids;
     }
-    beacon = make_dev_beacon(junq_transport_local_id(transport));
+    beacon = make_dev_beacon(junq_transport_local_id(transport), &junq_id);
     if (beacon == NULL) {
         fprintf(stderr, "cannot create dev beacon\n");
         goto cleanup;

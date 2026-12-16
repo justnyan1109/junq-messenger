@@ -38,6 +38,18 @@ int main(void)
         JUNQ_TEST_CHECK_EQ(params->lanes, 4u);
         JUNQ_TEST_CHECK_EQ(params->expected_ms, 1500u);
     }
+    params = junq_pow_params_get(JUNQ_POW_PARAMS_CONTROL);
+    JUNQ_TEST_CHECK(params != NULL);
+    if (params != NULL) {
+        JUNQ_TEST_CHECK(params->memory_kib < 65536u);
+        JUNQ_TEST_CHECK(params->expected_ms < 100u);
+    }
+    params = junq_pow_params_get(JUNQ_POW_PARAMS_ADMISSION);
+    JUNQ_TEST_CHECK(params != NULL);
+    if (params != NULL) {
+        JUNQ_TEST_CHECK(params->memory_kib < 65536u);
+        JUNQ_TEST_CHECK(params->expected_ms <= 150u);
+    }
     JUNQ_TEST_CHECK(junq_pow_params_get(99u) == NULL);
 
     JUNQ_TEST_CHECK_EQ(junq_pow_route_ticket(JUNQ_POW_PARAMS_TEST, seed,
@@ -84,6 +96,56 @@ int main(void)
     JUNQ_TEST_CHECK(!junq_pow_epoch_allowed(5u, 6u));
     JUNQ_TEST_CHECK(junq_pow_epoch_allowed(0u, 0u));
     JUNQ_TEST_CHECK(!junq_pow_epoch_allowed(0u, 1u));
+
+    {
+        uint8_t subject[JUNQ_HASH_SIZE];
+        uint8_t nonce[JUNQ_POW_ANTISYBIL_NONCE_SIZE];
+        uint8_t anti_ticket[JUNQ_HASH_SIZE];
+
+        memset(subject, 0x33, sizeof(subject));
+        memset(nonce, 0, sizeof(nonce));
+        JUNQ_TEST_CHECK_EQ(junq_pow_antisysbil_mint(
+                               JUNQ_POW_PARAMS_TEST,
+                               JUNQ_POW_SCOPE_CONTROL, seed, subject, 4u,
+                               nonce, anti_ticket),
+                           JUNQ_OK);
+        JUNQ_TEST_CHECK_EQ(junq_pow_antisysbil_verify(
+                               JUNQ_POW_PARAMS_TEST,
+                               JUNQ_POW_SCOPE_CONTROL, seed, subject, 4u,
+                               nonce, anti_ticket),
+                           JUNQ_OK);
+        anti_ticket[0] ^= 0x01u;
+        JUNQ_TEST_CHECK_EQ(junq_pow_antisysbil_verify(
+                               JUNQ_POW_PARAMS_TEST,
+                               JUNQ_POW_SCOPE_CONTROL, seed, subject, 4u,
+                               nonce, anti_ticket),
+                           JUNQ_ERR_POW);
+        anti_ticket[0] ^= 0x01u;
+        JUNQ_TEST_CHECK_EQ(junq_pow_antisysbil_verify(
+                               JUNQ_POW_PARAMS_TEST,
+                               JUNQ_POW_SCOPE_ADMISSION, seed, subject, 4u,
+                               nonce, anti_ticket),
+                           JUNQ_ERR_POW);
+        nonce[0] ^= 0x01u;
+        JUNQ_TEST_CHECK_EQ(junq_pow_antisysbil_verify(
+                               JUNQ_POW_PARAMS_TEST,
+                               JUNQ_POW_SCOPE_CONTROL, seed, subject, 4u,
+                               nonce, anti_ticket),
+                           JUNQ_ERR_POW);
+        JUNQ_TEST_CHECK_EQ(junq_pow_antisysbil_mint(
+                               99u, JUNQ_POW_SCOPE_CONTROL, seed, subject,
+                               1u, nonce, anti_ticket),
+                           JUNQ_ERR_UNSUPPORTED);
+        JUNQ_TEST_CHECK_EQ(junq_pow_antisysbil_mint(
+                               JUNQ_POW_PARAMS_TEST, 0u, seed, subject, 1u,
+                               nonce, anti_ticket),
+                           JUNQ_ERR_INVALID);
+        JUNQ_TEST_CHECK_EQ(junq_pow_antisysbil_verify(
+                               JUNQ_POW_PARAMS_TEST,
+                               JUNQ_POW_SCOPE_CONTROL, seed, subject, 33u,
+                               nonce, anti_ticket),
+                           JUNQ_ERR_INVALID);
+    }
 
     return junq_test_finish("test_pow");
 }

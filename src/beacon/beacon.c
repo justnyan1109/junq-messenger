@@ -6,8 +6,8 @@
 #define JUNQ_BEACON_MSG_MAGIC0 'J'
 #define JUNQ_BEACON_MSG_MAGIC1 'B'
 #define JUNQ_BEACON_MSG_MAGIC2 'S'
-#define JUNQ_BEACON_MSG_MAGIC3 '1'
-#define JUNQ_BEACON_MSG_VERSION 1u
+#define JUNQ_BEACON_MSG_MAGIC3 '2'
+#define JUNQ_BEACON_MSG_VERSION 2u
 #define JUNQ_BEACON_MSG_COMMIT 1u
 #define JUNQ_BEACON_MSG_REVEAL 2u
 
@@ -15,10 +15,14 @@
 #define JUNQ_BEACON_OFF_TYPE 5u
 #define JUNQ_BEACON_OFF_EPOCH 6u
 #define JUNQ_BEACON_OFF_PAYLOAD 14u
+#define JUNQ_BEACON_OFF_SIGN_PK JUNQ_BEACON_MSG_HEADER_SIZE
+#define JUNQ_BEACON_OFF_SIG \
+    (JUNQ_BEACON_OFF_SIGN_PK + JUNQ_HYBRID_SIGN_PUBLIC_SIZE)
 #define JUNQ_BEACON_PENDING_MAX 64u
 
 struct junq_beacon {
     junq_node_id self;
+    junq_identity identity;
     uint64_t epoch_ms;
     uint32_t threshold;
     uint32_t max_participants;
@@ -139,12 +143,18 @@ static junq_status junq_beacon_compute_seed(
     uint8_t out_seed[JUNQ_BEACON_SEED_SIZE], int *out_fallback)
 {
     static const uint8_t seed_domain[] = "junq-beacon-seed-v1";
-    static const uint8_t fallback_domain[] = "junq-beacon-fallback-v1";
     const junq_beacon_participant *valid[JUNQ_BEACON_MAX_PARTICIPANTS];
     size_t valid_count = 0u;
     size_t i;
 
-    if (junq_beacon_valid_count(beacon) >= (int)beacon->threshold) {
+    if (out_fallback != NULL) {
+        *out_fallback = 0;
+    }
+    if (junq_beacon_valid_count(beacon) < (int)beacon->threshold) {
+        /* No predictable fallback: under-quorum rounds are not finalized. */
+        return JUNQ_ERR_AGAIN;
+    }
+    {
         uint8_t input[sizeof(seed_domain) - 1u + 8u + 4u +
                       JUNQ_BEACON_MAX_PARTICIPANTS *
                           (JUNQ_NODE_ID_SIZE + 2u * JUNQ_BEACON_SEED_SIZE)];
@@ -167,26 +177,7 @@ static junq_status junq_beacon_compute_seed(
             memcpy(input + pos, valid[i]->reveal, JUNQ_BEACON_SEED_SIZE);
             pos += JUNQ_BEACON_SEED_SIZE;
         }
-        if (out_fallback != NULL) {
-            *out_fallback = 0;
-        }
         return junq_sha256(input, pos, out_seed);
-    }
-
-    {
-        uint8_t input[sizeof(fallback_domain) - 1u +
-                      JUNQ_BEACON_SEED_SIZE + 8u];
-        size_t pos = 0u;
-
-        memcpy(input + pos, fallback_domain, sizeof(fallback_domain) - 1u);
-        pos += sizeof(fallback_domain) - 1u;
-        memcpy(input + pos, beacon->seed_prev, JUNQ_BEACON_SEED_SIZE);
-        pos += JUNQ_BEACON_SEED_SIZE;
-        junq_beacon_wr64(input + pos, epoch);
-        if (out_fallback != NULL) {
-            *out_fallback = 1;
-        }
-        return junq_sha256(input, sizeof(input), out_seed);
     }
 }
 
@@ -214,6 +205,7 @@ static junq_status junq_beacon_finalize(junq_beacon *beacon)
     }
     status = junq_beacon_compute_seed(beacon, beacon->epoch, seed, &fallback);
     if (status != JUNQ_OK) {
+        beacon->active = 0;
         return status;
     }
     junq_beacon_store_seed(beacon, beacon->epoch, seed, fallback);
@@ -228,6 +220,7 @@ static junq_status junq_beacon_broadcast_message(
     const uint8_t payload[JUNQ_BEACON_SEED_SIZE])
 {
     uint8_t message[JUNQ_BEACON_MSG_SIZE];
+    junq_status status;
 
     memset(message, 0, sizeof(message));
     message[0] = (uint8_t)JUNQ_BEACON_MSG_MAGIC0;
@@ -239,6 +232,14 @@ static junq_status junq_beacon_broadcast_message(
     junq_beacon_wr64(message + JUNQ_BEACON_OFF_EPOCH, epoch);
     memcpy(message + JUNQ_BEACON_OFF_PAYLOAD, payload,
            JUNQ_BEACON_SEED_SIZE);
+    memcpy(message + JUNQ_BEACON_OFF_SIGN_PK, beacon->identity.sign_pk,
+           JUNQ_HYBRID_SIGN_PUBLIC_SIZE);
+    status = junq_identity_sign(&beacon->identity, message,
+                                JUNQ_BEACON_OFF_SIG,
+                                message + JUNQ_BEACON_OFF_SIG);
+    if (status != JUNQ_OK) {
+        return status;
+    }
     if (beacon->broadcast != NULL) {
         beacon->broadcast(beacon->ctx, message, sizeof(message));
     }
@@ -316,6 +317,9 @@ static junq_status junq_beacon_start_epoch(junq_beacon *beacon,
     self_entry = &beacon->participants[beacon->participant_count++];
     memset(self_entry, 0, sizeof(*self_entry));
     self_entry->id = beacon->self;
+    memcpy(self_entry->sign_pk, beacon->identity.sign_pk,
+           JUNQ_HYBRID_SIGN_PUBLIC_SIZE);
+    self_entry->has_sign_pk = 1;
     memcpy(self_entry->commit, beacon->own_commit, JUNQ_BEACON_SEED_SIZE);
     memcpy(self_entry->reveal, beacon->own_reveal, JUNQ_BEACON_SEED_SIZE);
     self_entry->has_commit = 1;
@@ -367,6 +371,8 @@ junq_beacon *junq_beacon_new(const junq_beacon_config *config,
     junq_beacon *beacon;
 
     if (config == NULL || junq_node_id_is_zero(&config->node_id) ||
+        config->identity == NULL ||
+        !junq_identity_is_complete(config->identity) ||
         config->epoch_ms < 100u || config->max_participants == 0u ||
         config->max_participants > JUNQ_BEACON_MAX_PARTICIPANTS ||
         config->threshold == 0u ||
@@ -382,6 +388,7 @@ junq_beacon *junq_beacon_new(const junq_beacon_config *config,
         return NULL;
     }
     beacon->self = config->node_id;
+    beacon->identity = *config->identity;
     beacon->epoch_ms = config->epoch_ms;
     beacon->threshold = config->threshold;
     beacon->max_participants = config->max_participants;
@@ -421,7 +428,7 @@ junq_status junq_beacon_tick(junq_beacon *beacon, uint64_t now_ms)
     if (current > beacon->epoch) {
         junq_status status = junq_beacon_finalize(beacon);
 
-        if (status != JUNQ_OK) {
+        if (status != JUNQ_OK && status != JUNQ_ERR_AGAIN) {
             return status;
         }
         return junq_beacon_start_epoch(beacon, current, now_ms);
@@ -497,6 +504,15 @@ static junq_status junq_beacon_process(junq_beacon *beacon,
     if (participant == NULL) {
         return JUNQ_ERR_AGAIN;
     }
+    if (!participant->has_sign_pk) {
+        memcpy(participant->sign_pk, data + JUNQ_BEACON_OFF_SIGN_PK,
+               JUNQ_HYBRID_SIGN_PUBLIC_SIZE);
+        participant->has_sign_pk = 1;
+    } else if (!junq_ct_equal(participant->sign_pk,
+                              data + JUNQ_BEACON_OFF_SIGN_PK,
+                              JUNQ_HYBRID_SIGN_PUBLIC_SIZE)) {
+        return JUNQ_ERR_CRYPTO;
+    }
     if (type == JUNQ_BEACON_MSG_COMMIT) {
         memcpy(participant->commit, data + JUNQ_BEACON_OFF_PAYLOAD,
                JUNQ_BEACON_SEED_SIZE);
@@ -551,6 +567,11 @@ junq_status junq_beacon_on_message(junq_beacon *beacon,
     type = data[JUNQ_BEACON_OFF_TYPE];
     if (type != JUNQ_BEACON_MSG_COMMIT && type != JUNQ_BEACON_MSG_REVEAL) {
         return JUNQ_ERR_INVALID;
+    }
+    if (junq_identity_verify(data + JUNQ_BEACON_OFF_SIGN_PK, data,
+                             JUNQ_BEACON_OFF_SIG,
+                             data + JUNQ_BEACON_OFF_SIG) != JUNQ_OK) {
+        return JUNQ_ERR_CRYPTO;
     }
     epoch = junq_beacon_rd64(data + JUNQ_BEACON_OFF_EPOCH);
     if (epoch < beacon->epoch) {
@@ -703,4 +724,97 @@ junq_status junq_beacon_entropy_digest(const junq_beacon *beacon,
     }
     memcpy(out, beacon->entropy_pool, JUNQ_HASH_SIZE);
     return JUNQ_OK;
+}
+
+junq_status junq_beacon_commit_hash(
+    const uint8_t seed_prev[JUNQ_BEACON_SEED_SIZE], uint64_t epoch,
+    const junq_node_id *node_id,
+    const uint8_t reveal[JUNQ_BEACON_SEED_SIZE],
+    uint8_t out_commit[JUNQ_BEACON_SEED_SIZE])
+{
+    if (seed_prev == NULL || node_id == NULL || reveal == NULL ||
+        out_commit == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    return junq_beacon_commit(seed_prev, epoch, node_id, reveal,
+                              out_commit);
+}
+
+junq_status junq_beacon_derive_seed(
+    uint64_t epoch, const uint8_t seed_prev[JUNQ_BEACON_SEED_SIZE],
+    const junq_beacon_reveal *reveals, size_t count, uint32_t threshold,
+    uint8_t out_seed[JUNQ_BEACON_SEED_SIZE])
+{
+    static const uint8_t seed_domain[] = "junq-beacon-seed-v1";
+    const junq_beacon_reveal *sorted[JUNQ_BEACON_MAX_PARTICIPANTS];
+    uint8_t input[sizeof(seed_domain) - 1u + 8u + 4u +
+                  JUNQ_BEACON_MAX_PARTICIPANTS *
+                      (JUNQ_NODE_ID_SIZE + 2u * JUNQ_BEACON_SEED_SIZE)];
+    size_t pos = 0u;
+    size_t i;
+    size_t j;
+
+    if (seed_prev == NULL || reveals == NULL || out_seed == NULL ||
+        threshold == 0u || threshold > JUNQ_BEACON_MAX_PARTICIPANTS) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (count < (size_t)threshold) {
+        return JUNQ_ERR_AGAIN;
+    }
+    if (count > JUNQ_BEACON_MAX_PARTICIPANTS) {
+        return JUNQ_ERR_LIMIT;
+    }
+    for (i = 0u; i < count; i++) {
+        uint8_t expected[JUNQ_BEACON_SEED_SIZE];
+
+        if (junq_node_id_is_zero(&reveals[i].node_id)) {
+            return JUNQ_ERR_INVALID;
+        }
+        for (j = 0u; j < i; j++) {
+            if (junq_node_id_equal(&reveals[i].node_id,
+                                   &reveals[j].node_id)) {
+                return JUNQ_ERR_INVALID;
+            }
+        }
+        if (junq_beacon_commit(seed_prev, epoch, &reveals[i].node_id,
+                               reveals[i].reveal, expected) != JUNQ_OK) {
+            return JUNQ_ERR_CRYPTO;
+        }
+        if (!junq_ct_equal(expected, reveals[i].commit,
+                           JUNQ_BEACON_SEED_SIZE)) {
+            junq_secure_zero(expected, sizeof(expected));
+            return JUNQ_ERR_CRYPTO;
+        }
+        junq_secure_zero(expected, sizeof(expected));
+        sorted[i] = &reveals[i];
+    }
+    for (i = 1u; i < count; i++) {
+        const junq_beacon_reveal *item = sorted[i];
+
+        j = i;
+        while (j > 0u &&
+               memcmp(sorted[j - 1u]->node_id.bytes, item->node_id.bytes,
+                      JUNQ_NODE_ID_SIZE) > 0) {
+            sorted[j] = sorted[j - 1u];
+            j--;
+        }
+        sorted[j] = item;
+    }
+    memcpy(input + pos, seed_domain, sizeof(seed_domain) - 1u);
+    pos += sizeof(seed_domain) - 1u;
+    junq_beacon_wr64(input + pos, epoch);
+    pos += 8u;
+    input[pos++] = (uint8_t)(count >> 24);
+    input[pos++] = (uint8_t)(count >> 16);
+    input[pos++] = (uint8_t)(count >> 8);
+    input[pos++] = (uint8_t)count;
+    for (i = 0u; i < count; i++) {
+        memcpy(input + pos, sorted[i]->node_id.bytes, JUNQ_NODE_ID_SIZE);
+        pos += JUNQ_NODE_ID_SIZE;
+        memcpy(input + pos, sorted[i]->commit, JUNQ_BEACON_SEED_SIZE);
+        pos += JUNQ_BEACON_SEED_SIZE;
+        memcpy(input + pos, sorted[i]->reveal, JUNQ_BEACON_SEED_SIZE);
+        pos += JUNQ_BEACON_SEED_SIZE;
+    }
+    return junq_sha256(input, pos, out_seed);
 }

@@ -205,6 +205,55 @@ static int test_full_map(void)
         }
     }
 
+    /* A client-side service that is not part of the mesh can query the full
+     * map snapshot from any service node over the control channel. */
+    {
+        junq_node_id client_id = make_id(0x55u);
+        junq_identity client_identity;
+        junq_transport *client_transport;
+        junq_service *client_service;
+        junq_service_config client_config;
+        junq_service_map_entry entries[8];
+        size_t count;
+
+        memset(&client_identity, 0, sizeof(client_identity));
+        JUNQ_TEST_CHECK_EQ(junq_identity_generate(&client_identity), JUNQ_OK);
+        client_transport =
+            junq_loopback_transport_new(net, &client_id, JUNQ_ROLE_RELAY);
+        JUNQ_TEST_CHECK(client_transport != NULL);
+        memset(&client_config, 0, sizeof(client_config));
+        client_config.identity = &client_identity;
+        client_config.transport = client_transport;
+        client_config.roles = JUNQ_ROLE_RELAY;
+        client_config.clock = clock;
+        client_config.allow_transitive_descriptors = 1;
+        client_config.tofu_transitive = 1;
+        client_config.tofu_trust = 1;
+        client_service = junq_service_new(&client_config);
+        JUNQ_TEST_CHECK(client_service != NULL);
+        if (client_transport != NULL && client_service != NULL) {
+            JUNQ_TEST_CHECK_EQ(junq_service_request_map(client_service,
+                                                        &ids[0]),
+                               JUNQ_OK);
+            (void)junq_transport_poll(client_transport, 5000u, 64u);
+            pump(wrappers, N, &manual, 5000u, 8u);
+            (void)junq_transport_poll(client_transport, 5000u, 64u);
+            count = junq_service_map_snapshot(client_service, 5000u, entries,
+                                              8u);
+            JUNQ_TEST_CHECK_EQ(count, 5u);
+            JUNQ_TEST_CHECK(map_has(entries, count, &client_id, 1, roles));
+            for (i = 0u; i < N; i++) {
+                JUNQ_TEST_CHECK(
+                    map_has(entries, count, &ids[i], 0, roles));
+            }
+            JUNQ_TEST_CHECK(
+                junq_service_stats_get(services[0])->map_requests >= 1u);
+        }
+        junq_service_free(client_service);
+        junq_transport_destroy(client_transport);
+        junq_identity_clear(&client_identity);
+    }
+
     for (i = 0u; i < N; i++) {
         if (services[i] != NULL) {
             junq_service_free(services[i]);

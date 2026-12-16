@@ -26,6 +26,8 @@ typedef struct junq_service_stats {
     uint64_t ttl_drops;
     uint64_t pow_ok;
     uint64_t pow_fail;
+    uint64_t pow_cached;
+    uint64_t pow_rate_limited;
     uint64_t forwarded;
     uint64_t delivered;
     uint64_t cover_drops;
@@ -35,6 +37,8 @@ typedef struct junq_service_stats {
     uint64_t circuit_drops;
     uint64_t circuit_rekeys;
     uint64_t descriptors;
+    uint64_t map_requests;
+    uint64_t map_served;
     uint64_t trust_pins;
     uint64_t trust_penalties;
     uint64_t trust_revocations;
@@ -167,6 +171,7 @@ typedef struct junq_service_map_entry {
     int local;   /* this service's own entry */
     uint64_t issued_ms;
     uint64_t expires_ms;
+    uint64_t seq;
 } junq_service_map_entry;
 
 size_t junq_service_map_snapshot(const junq_service *service, uint64_t now_ms,
@@ -185,6 +190,16 @@ junq_status junq_service_descriptor_get_ex(
 junq_status junq_service_forward_descriptors(junq_service *service,
                                              const junq_node_id *dst,
                                              uint64_t now_ms);
+
+/*
+ * Asks a service node for its current service-map snapshot. The node replies
+ * on the control channel with its own signed descriptor and every live cached
+ * descriptor (one datagram each); the local service verifies and stores them
+ * through the normal trust/gossip path. Call junq_service_map_snapshot() after
+ * polling the transport.
+ */
+junq_status junq_service_request_map(junq_service *service,
+                                     const junq_node_id *dst);
 
 /* Returns the current dynamic trust score for a peer, if any. */
 junq_status junq_service_reputation_get(

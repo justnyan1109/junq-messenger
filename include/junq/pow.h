@@ -18,6 +18,16 @@ extern "C" {
  */
 #define JUNQ_POW_PARAMS_TEST 0u
 #define JUNQ_POW_PARAMS_V0 1u
+/* Cheap anti-Sybil profiles for control/descriptor and admission messages. */
+#define JUNQ_POW_PARAMS_CONTROL 2u
+#define JUNQ_POW_PARAMS_ADMISSION 3u
+
+#define JUNQ_POW_ANTISYBIL_NONCE_SIZE 16u
+#define JUNQ_POW_ANTISYBIL_MAX_BITS 32u
+
+/* Domain separators for anti-Sybil Argon2id tickets. */
+#define JUNQ_POW_SCOPE_ADMISSION 1u
+#define JUNQ_POW_SCOPE_CONTROL 2u
 
 typedef struct junq_pow_params {
     uint8_t id;
@@ -51,6 +61,29 @@ junq_status junq_pow_route_verify(uint8_t params_id,
                                   const uint8_t route_id[16],
                                   const uint8_t client_id[32],
                                   const uint8_t ticket[JUNQ_HASH_SIZE]);
+
+/*
+ * Small anti-Sybil Argon2id PoW bound to a finalized beacon seed, a scope
+ * (admission/control) and a 32-byte subject (usually a hash of the expensive
+ * request). The ticket is the Argon2id digest whose first difficulty_bits
+ * bits are zero. mint() repeatedly hashes the caller-supplied starting nonce
+ * (as an incrementing 128-bit little-endian counter) until the target is met
+ * and returns the winning nonce and digest. verify() recomputes once and
+ * checks both the digest and the zero-bit prefix. Parameters are versioned
+ * via params_id; use JUNQ_POW_PARAMS_CONTROL/ADMISSION (or TEST in tests).
+ */
+junq_status junq_pow_antisysbil_mint(
+    uint8_t params_id, uint8_t scope,
+    const uint8_t seed[JUNQ_HASH_SIZE],
+    const uint8_t subject[JUNQ_HASH_SIZE], uint8_t difficulty_bits,
+    uint8_t nonce[JUNQ_POW_ANTISYBIL_NONCE_SIZE],
+    uint8_t ticket[JUNQ_HASH_SIZE]);
+junq_status junq_pow_antisysbil_verify(
+    uint8_t params_id, uint8_t scope,
+    const uint8_t seed[JUNQ_HASH_SIZE],
+    const uint8_t subject[JUNQ_HASH_SIZE], uint8_t difficulty_bits,
+    const uint8_t nonce[JUNQ_POW_ANTISYBIL_NONCE_SIZE],
+    const uint8_t ticket[JUNQ_HASH_SIZE]);
 
 /*
  * PoW epoch window: the current finalized seed epoch and the previous one

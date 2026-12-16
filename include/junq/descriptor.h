@@ -13,9 +13,9 @@
 extern "C" {
 #endif
 
-#define JUNQ_DESCRIPTOR_VERSION 1u
+#define JUNQ_DESCRIPTOR_VERSION 2u
 #define JUNQ_DESCRIPTOR_SIZE \
-    (4u + 1u + 2u + JUNQ_NODE_ID_SIZE + 4u + 8u + 8u + \
+    (4u + 1u + 2u + JUNQ_NODE_ID_SIZE + 4u + 8u + 8u + 8u + \
      JUNQ_HYBRID_SIGN_PUBLIC_SIZE + JUNQ_HYBRID_KEM_PUBLIC_SIZE + \
      JUNQ_HYBRID_SIGNATURE_SIZE)
 
@@ -25,6 +25,7 @@ typedef struct junq_service_descriptor {
     junq_role_flags roles;
     uint64_t issued_ms;
     uint64_t expires_ms;
+    uint64_t seq; /* publisher-local monotonic descriptor version */
     uint8_t sign_pk[JUNQ_HYBRID_SIGN_PUBLIC_SIZE];
     uint8_t kem_pk[JUNQ_HYBRID_KEM_PUBLIC_SIZE];
 } junq_service_descriptor;
@@ -38,6 +39,12 @@ junq_status junq_descriptor_create(
     const junq_identity *identity, const junq_node_id *node_id,
     junq_role_flags roles, uint64_t issued_ms, uint64_t expires_ms,
     uint8_t out[JUNQ_DESCRIPTOR_SIZE]);
+
+/* Descriptor v2 with explicit per-publisher sequence number. */
+junq_status junq_descriptor_create_ex(
+    const junq_identity *identity, const junq_node_id *node_id,
+    junq_role_flags roles, uint64_t issued_ms, uint64_t expires_ms,
+    uint64_t seq, uint8_t out[JUNQ_DESCRIPTOR_SIZE]);
 
 /*
  * Parses, validates roles/times and verifies the hybrid signature.

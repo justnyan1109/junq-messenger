@@ -8,9 +8,10 @@
 #define JUNQ_DESC_OFF_ROLES 39u
 #define JUNQ_DESC_OFF_ISSUED 43u
 #define JUNQ_DESC_OFF_EXPIRES 51u
-#define JUNQ_DESC_OFF_SIGN_PK 59u
-#define JUNQ_DESC_OFF_KEM_PK 2043u
-#define JUNQ_DESC_OFF_SIG 3259u
+#define JUNQ_DESC_OFF_SEQ 59u
+#define JUNQ_DESC_OFF_SIGN_PK 67u
+#define JUNQ_DESC_OFF_KEM_PK 2051u
+#define JUNQ_DESC_OFF_SIG 3267u
 
 static void junq_desc_wr16(uint8_t *out, uint16_t value)
 {
@@ -52,10 +53,10 @@ static uint64_t junq_desc_rd64(const uint8_t *in)
            ((uint64_t)in[6] << 8) | (uint64_t)in[7];
 }
 
-junq_status junq_descriptor_create(
+junq_status junq_descriptor_create_ex(
     const junq_identity *identity, const junq_node_id *node_id,
     junq_role_flags roles, uint64_t issued_ms, uint64_t expires_ms,
-    uint8_t out[JUNQ_DESCRIPTOR_SIZE])
+    uint64_t seq, uint8_t out[JUNQ_DESCRIPTOR_SIZE])
 {
     junq_status status;
 
@@ -71,13 +72,14 @@ junq_status junq_descriptor_create(
     out[0] = 'J';
     out[1] = 'D';
     out[2] = 'S';
-    out[3] = '1';
+    out[3] = '2';
     out[JUNQ_DESC_OFF_VERSION] = JUNQ_DESCRIPTOR_VERSION;
     junq_desc_wr16(out + JUNQ_DESC_OFF_FLAGS, 0u);
     memcpy(out + JUNQ_DESC_OFF_NODE_ID, node_id->bytes, JUNQ_NODE_ID_SIZE);
     junq_desc_wr32(out + JUNQ_DESC_OFF_ROLES, roles);
     junq_desc_wr64(out + JUNQ_DESC_OFF_ISSUED, issued_ms);
     junq_desc_wr64(out + JUNQ_DESC_OFF_EXPIRES, expires_ms);
+    junq_desc_wr64(out + JUNQ_DESC_OFF_SEQ, seq);
     memcpy(out + JUNQ_DESC_OFF_SIGN_PK, identity->sign_pk,
            JUNQ_HYBRID_SIGN_PUBLIC_SIZE);
     memcpy(out + JUNQ_DESC_OFF_KEM_PK, identity->kem_pk,
@@ -85,6 +87,15 @@ junq_status junq_descriptor_create(
     status = junq_identity_sign(identity, out, JUNQ_DESC_OFF_SIG,
                                 out + JUNQ_DESC_OFF_SIG);
     return status;
+}
+
+junq_status junq_descriptor_create(
+    const junq_identity *identity, const junq_node_id *node_id,
+    junq_role_flags roles, uint64_t issued_ms, uint64_t expires_ms,
+    uint8_t out[JUNQ_DESCRIPTOR_SIZE])
+{
+    return junq_descriptor_create_ex(identity, node_id, roles, issued_ms,
+                                     expires_ms, 0u, out);
 }
 
 junq_status junq_descriptor_verify(
@@ -100,7 +111,7 @@ junq_status junq_descriptor_verify(
         return JUNQ_ERR_INVALID;
     }
     if (data[0] != 'J' || data[1] != 'D' || data[2] != 'S' ||
-        data[3] != '1' || data[JUNQ_DESC_OFF_VERSION] != JUNQ_DESCRIPTOR_VERSION) {
+        data[3] != '2' || data[JUNQ_DESC_OFF_VERSION] != JUNQ_DESCRIPTOR_VERSION) {
         return JUNQ_ERR_INVALID;
     }
     roles = (junq_role_flags)junq_desc_rd32(data + JUNQ_DESC_OFF_ROLES);
@@ -131,6 +142,7 @@ junq_status junq_descriptor_verify(
     out->roles = roles;
     out->issued_ms = issued;
     out->expires_ms = expires;
+    out->seq = junq_desc_rd64(data + JUNQ_DESC_OFF_SEQ);
     memcpy(out->sign_pk, data + JUNQ_DESC_OFF_SIGN_PK,
            JUNQ_HYBRID_SIGN_PUBLIC_SIZE);
     memcpy(out->kem_pk, data + JUNQ_DESC_OFF_KEM_PK,

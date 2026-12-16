@@ -18,6 +18,10 @@
 #define JUNQ_SERVICE_TRUST_INITIAL_DEFAULT 1u
 #define JUNQ_SERVICE_TRUST_PENALTY_DEFAULT 3u
 #define JUNQ_SERVICE_TRUST_PIN_TTL_MS 600000u
+#define JUNQ_SERVICE_POW_RL_SLOTS 32u
+#define JUNQ_SERVICE_POW_RL_MAX_FAILS 4u
+#define JUNQ_SERVICE_POW_RL_WINDOW_MS 15000u
+#define JUNQ_SERVICE_POW_RL_BLOCK_MS 30000u
 
 typedef struct junq_service_circuit {
     uint8_t id[JUNQ_CIRCUIT_ID_SIZE];
@@ -62,6 +66,14 @@ typedef struct junq_service_reputation_entry {
     int used;
 } junq_service_reputation_entry;
 
+typedef struct junq_service_pow_rl {
+    junq_node_id node_id;
+    uint32_t fails;
+    uint64_t window_start_ms;
+    uint64_t blocked_until_ms;
+    int used;
+} junq_service_pow_rl;
+
 struct junq_service {
     junq_identity identity;
     junq_transport *transport;
@@ -84,6 +96,8 @@ struct junq_service {
     uint64_t trust_pin_ttl_ms;
     junq_service_reputation_entry reputations[JUNQ_SERVICE_MAX_REPUTATIONS];
     size_t reputation_next;
+    junq_service_pow_rl pow_rl[JUNQ_SERVICE_POW_RL_SLOTS];
+    size_t pow_rl_next;
     junq_clock clock;
     junq_service_envelope_fn on_envelope;
     junq_service_circuit_ready_fn on_circuit_ready;
@@ -97,6 +111,7 @@ struct junq_service {
     size_t pending_admission_next;
     junq_service_descriptor_entry descriptors[JUNQ_SERVICE_MAX_DESCRIPTORS];
     size_t descriptor_next;
+    uint64_t descriptor_seq;
     junq_service_stats stats;
 };
 
@@ -172,9 +187,86 @@ static void junq_service_admit(junq_service *service,
         (service->admission_next + 1u) % JUNQ_SERVICE_ADMISSION_CACHE;
 }
 
+static junq_service_pow_rl *junq_service_pow_rl_find(
+    junq_service *service, const junq_node_id *src)
+{
+    size_t i;
+
+    for (i = 0u; i < JUNQ_SERVICE_POW_RL_SLOTS; i++) {
+        if (service->pow_rl[i].used &&
+            junq_node_id_equal(&service->pow_rl[i].node_id, src)) {
+            return &service->pow_rl[i];
+        }
+    }
+    return NULL;
+}
+
+static int junq_service_pow_blocked(junq_service *service,
+                                    const junq_node_id *src,
+                                    uint64_t now_ms)
+{
+    junq_service_pow_rl *entry = junq_service_pow_rl_find(service, src);
+
+    if (entry == NULL || entry->blocked_until_ms == 0u) {
+        return 0;
+    }
+    if (now_ms < entry->blocked_until_ms) {
+        return 1;
+    }
+    memset(entry, 0, sizeof(*entry));
+    return 0;
+}
+
+static void junq_service_pow_note_fail(junq_service *service,
+                                       const junq_node_id *src,
+                                       uint64_t now_ms)
+{
+    junq_service_pow_rl *entry = junq_service_pow_rl_find(service, src);
+
+    if (entry == NULL) {
+        entry = &service->pow_rl[service->pow_rl_next];
+        service->pow_rl_next =
+            (service->pow_rl_next + 1u) % JUNQ_SERVICE_POW_RL_SLOTS;
+        memset(entry, 0, sizeof(*entry));
+        entry->node_id = *src;
+        entry->used = 1;
+    }
+    if (entry->window_start_ms == 0u ||
+        now_ms < entry->window_start_ms ||
+        now_ms - entry->window_start_ms > JUNQ_SERVICE_POW_RL_WINDOW_MS) {
+        entry->window_start_ms = now_ms;
+        entry->fails = 0u;
+    }
+    entry->fails++;
+    if (entry->fails >= JUNQ_SERVICE_POW_RL_MAX_FAILS) {
+        entry->blocked_until_ms = now_ms + JUNQ_SERVICE_POW_RL_BLOCK_MS;
+        entry->fails = 0u;
+    }
+}
+
+static void junq_service_pow_note_ok(junq_service *service,
+                                     const junq_node_id *src)
+{
+    junq_service_pow_rl *entry = junq_service_pow_rl_find(service, src);
+
+    if (entry != NULL) {
+        memset(entry, 0, sizeof(*entry));
+    }
+}
+
+static junq_status junq_service_pow_fail(junq_service *service,
+                                         const junq_node_id *src,
+                                         uint64_t now_ms,
+                                         junq_status status)
+{
+    service->stats.pow_fail++;
+    junq_service_pow_note_fail(service, src, now_ms);
+    return status;
+}
+
 static junq_status junq_service_check_pow(
     junq_service *service, const junq_node_id *src,
-    const junq_route_ticket *ticket)
+    const junq_route_ticket *ticket, uint64_t now_ms)
 {
     uint8_t seed[JUNQ_BEACON_SEED_SIZE];
     uint8_t latest_seed[JUNQ_BEACON_SEED_SIZE];
@@ -185,21 +277,23 @@ static junq_status junq_service_check_pow(
     if (!service->require_pow) {
         return JUNQ_OK;
     }
-    if (service->beacon == NULL) {
+    if (junq_service_pow_blocked(service, src, now_ms)) {
+        service->stats.pow_rate_limited++;
         service->stats.pow_fail++;
-        return JUNQ_ERR_POW;
+        return JUNQ_ERR_AGAIN;
+    }
+    if (service->beacon == NULL) {
+        return junq_service_pow_fail(service, src, now_ms, JUNQ_ERR_POW);
     }
     if (ticket->params_id != service->pow_params_id ||
         junq_pow_params_get(ticket->params_id) == NULL) {
-        service->stats.pow_fail++;
-        return JUNQ_ERR_POW;
+        return junq_service_pow_fail(service, src, now_ms, JUNQ_ERR_POW);
     }
     status = junq_beacon_latest_seed(service->beacon, &latest_epoch,
                                      latest_seed, &fallback);
-    if (status != JUNQ_OK ||
+    if (status != JUNQ_OK || fallback != 0 ||
         !junq_pow_epoch_allowed(latest_epoch, ticket->epoch)) {
-        service->stats.pow_fail++;
-        return JUNQ_ERR_POW;
+        return junq_service_pow_fail(service, src, now_ms, JUNQ_ERR_POW);
     }
     if (ticket->epoch == latest_epoch) {
         memcpy(seed, latest_seed, sizeof(seed));
@@ -208,22 +302,23 @@ static junq_status junq_service_check_pow(
         status = junq_beacon_seed_for_epoch(service->beacon, ticket->epoch,
                                             seed, &fallback);
     }
-    if (status != JUNQ_OK) {
-        service->stats.pow_fail++;
-        return JUNQ_ERR_POW;
+    if (status != JUNQ_OK || fallback != 0) {
+        return junq_service_pow_fail(service, src, now_ms, JUNQ_ERR_POW);
     }
     if (junq_service_admitted(service, ticket->route_id, ticket->epoch)) {
+        service->stats.pow_cached++;
         service->stats.pow_ok++;
+        junq_service_pow_note_ok(service, src);
         return JUNQ_OK;
     }
     status = junq_pow_route_verify(ticket->params_id, seed, ticket->route_id,
                                    src->bytes, ticket->ticket);
     if (status != JUNQ_OK) {
-        service->stats.pow_fail++;
-        return JUNQ_ERR_POW;
+        return junq_service_pow_fail(service, src, now_ms, JUNQ_ERR_POW);
     }
     junq_service_admit(service, ticket->route_id, ticket->epoch);
     service->stats.pow_ok++;
+    junq_service_pow_note_ok(service, src);
     return JUNQ_OK;
 }
 
@@ -310,7 +405,8 @@ junq_status junq_service_on_cell(junq_service *service,
     }
 
     if (peeled.has_ticket) {
-        status = junq_service_check_pow(service, src, &peeled.ticket);
+        status = junq_service_check_pow(service, src, &peeled.ticket,
+                                        now_ms);
         if (status != JUNQ_OK) {
             service->stats.cells_dropped++;
             return status;
@@ -598,6 +694,12 @@ static void junq_service_descriptor_store(
     if (entry->used && entry->direct && !direct) {
         return; /* never downgrade a direct descriptor to forwarded */
     }
+    if (entry->used && now_ms <= entry->expires_ms &&
+        (descriptor->seq < entry->descriptor.seq ||
+         (descriptor->seq == entry->descriptor.seq &&
+          descriptor->issued_ms < entry->descriptor.issued_ms))) {
+        return; /* stale descriptor version */
+    }
     memset(entry, 0, sizeof(*entry));
     entry->descriptor = *descriptor;
     if (raw != NULL) {
@@ -718,6 +820,7 @@ size_t junq_service_map_snapshot(const junq_service *service, uint64_t now_ms,
             out[total].local = 0;
             out[total].issued_ms = entry->descriptor.issued_ms;
             out[total].expires_ms = entry->expires_ms;
+            out[total].seq = entry->descriptor.seq;
         }
         total++;
     }
@@ -1184,6 +1287,18 @@ junq_status junq_service_forward_descriptors(junq_service *service,
     return JUNQ_OK;
 }
 
+junq_status junq_service_request_map(junq_service *service,
+                                     const junq_node_id *dst)
+{
+    static const uint8_t request[4] = {'J', 'M', 'R', '1'};
+
+    if (service == NULL || dst == NULL || junq_node_id_is_zero(dst)) {
+        return JUNQ_ERR_INVALID;
+    }
+    return junq_transport_send(service->transport, dst, JUNQ_CHANNEL_CONTROL,
+                               request, sizeof(request));
+}
+
 junq_status junq_service_publish_descriptor(junq_service *service,
                                             const junq_node_id *dst,
                                             uint64_t now_ms)
@@ -1199,9 +1314,15 @@ junq_status junq_service_publish_descriptor(junq_service *service,
     if (local_id == NULL) {
         return JUNQ_ERR_STATE;
     }
-    status = junq_descriptor_create(
+    if (now_ms > service->descriptor_seq) {
+        service->descriptor_seq = now_ms;
+    } else {
+        service->descriptor_seq++;
+    }
+    status = junq_descriptor_create_ex(
         &service->identity, local_id, service->roles, now_ms,
-        now_ms + JUNQ_SERVICE_DESCRIPTOR_TTL_MS, data);
+        now_ms + JUNQ_SERVICE_DESCRIPTOR_TTL_MS, service->descriptor_seq,
+        data);
     if (status != JUNQ_OK) {
         return status;
     }
@@ -1363,7 +1484,7 @@ static junq_status junq_service_circuit_setup(
                 service->stats.circuit_drops++;
                 return JUNQ_ERR_POW;
             }
-            status = junq_service_check_pow(service, src, &ticket);
+            status = junq_service_check_pow(service, src, &ticket, now_ms);
             if (status != JUNQ_OK) {
                 junq_secure_zero(data_key, sizeof(data_key));
                 junq_secure_zero(plaintext, sizeof(plaintext));
@@ -1729,7 +1850,7 @@ static void junq_service_recv(void *ctx, const junq_node_id *src,
     }
     if (channel == JUNQ_CHANNEL_CONTROL) {
         if (len == JUNQ_DESCRIPTOR_SIZE && data[0] == 'J' &&
-            data[1] == 'D' && data[2] == 'S' && data[3] == '1') {
+            data[1] == 'D' && data[2] == 'S' && data[3] == '2') {
             junq_service_descriptor descriptor;
 
             if (junq_descriptor_verify(data, now_ms, &descriptor) ==
@@ -1747,6 +1868,14 @@ static void junq_service_recv(void *ctx, const junq_node_id *src,
                                                   now_ms, direct);
                 }
             }
+            return;
+        }
+        if (len == 4u && data[0] == 'J' && data[1] == 'M' &&
+            data[2] == 'R' && data[3] == '1') {
+            service->stats.map_requests++;
+            (void)junq_service_publish_descriptor(service, src, now_ms);
+            (void)junq_service_forward_descriptors(service, src, now_ms);
+            service->stats.map_served++;
             return;
         }
         if (len == JUNQ_CIRCUIT_ADMISSION_SIZE && data[0] == 'J' &&

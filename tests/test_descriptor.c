@@ -16,9 +16,9 @@ int main(void)
     JUNQ_TEST_CHECK_EQ(junq_crypto_init(), JUNQ_OK);
     JUNQ_TEST_CHECK_EQ(junq_identity_generate(&identity), JUNQ_OK);
 
-    JUNQ_TEST_CHECK_EQ(junq_descriptor_create(&identity, &node_id,
-                                              JUNQ_ROLE_RELAY, 1000u, 5000u,
-                                              data),
+    JUNQ_TEST_CHECK_EQ(junq_descriptor_create_ex(&identity, &node_id,
+                                                 JUNQ_ROLE_RELAY, 1000u,
+                                                 5000u, 42u, data),
                        JUNQ_OK);
     JUNQ_TEST_CHECK_EQ(junq_descriptor_verify(data, 2000u, &descriptor),
                        JUNQ_OK);
@@ -26,6 +26,14 @@ int main(void)
     JUNQ_TEST_CHECK_EQ(descriptor.roles, JUNQ_ROLE_RELAY);
     JUNQ_TEST_CHECK_EQ(descriptor.issued_ms, 1000u);
     JUNQ_TEST_CHECK_EQ(descriptor.expires_ms, 5000u);
+    JUNQ_TEST_CHECK_EQ(descriptor.seq, 42u);
+    JUNQ_TEST_CHECK_EQ(junq_descriptor_create(&identity, &node_id,
+                                              JUNQ_ROLE_RELAY, 1000u, 5000u,
+                                              data),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_descriptor_verify(data, 2000u, &descriptor),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(descriptor.seq, 0u);
     JUNQ_TEST_CHECK(memcmp(descriptor.sign_pk, identity.sign_pk,
                            JUNQ_HYBRID_SIGN_PUBLIC_SIZE) == 0);
     JUNQ_TEST_CHECK(memcmp(descriptor.kem_pk, identity.kem_pk,

@@ -290,6 +290,7 @@ int main(void)
         JUNQ_TEST_CHECK_EQ(junq_beacon_config_default(&ids[i],
                                                       &beacon_config),
                            JUNQ_OK);
+        beacon_config.identity = &identities[i];
         beacon_config.epoch_ms = 1000u;
         beacon_config.threshold = 2u;
         beacon_config.max_participants = NODE_COUNT;
