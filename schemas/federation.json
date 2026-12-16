@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "junq federation descriptor",
+  "type": "object",
+  "required": ["version", "node_id", "name", "roles", "endpoints", "sig"],
+  "properties": {
+    "version": {"type": "integer", "minimum": 1},
+    "node_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "name": {"type": "string", "maxLength": 64},
+    "roles": {
+      "type": "array",
+      "items": {"enum": ["relay", "storage", "beacon"]},
+      "uniqueItems": true
+    },
+    "endpoints": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+    "storage": {
+      "type": "object",
+      "properties": {
+        "max_blob": {"type": "integer", "minimum": 1024},
+        "ttl_s": {"type": "integer", "minimum": 60}
+      }
+    },
+    "beacon": {
+      "type": "object",
+      "properties": {
+        "pubkey": {"type": "string"},
+        "epoch_s": {"type": "integer", "minimum": 10, "maximum": 15}
+      }
+    },
+    "sig": {"type": "string"}
+  }
+}

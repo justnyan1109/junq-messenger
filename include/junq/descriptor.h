@@ -1,0 +1,53 @@
+#ifndef JUNQ_DESCRIPTOR_H
+#define JUNQ_DESCRIPTOR_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "junq/identity.h"
+#include "junq/node_id.h"
+#include "junq/roles.h"
+#include "junq/status.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define JUNQ_DESCRIPTOR_VERSION 1u
+#define JUNQ_DESCRIPTOR_SIZE \
+    (4u + 1u + 2u + JUNQ_NODE_ID_SIZE + 4u + 8u + 8u + \
+     JUNQ_HYBRID_SIGN_PUBLIC_SIZE + JUNQ_HYBRID_KEM_PUBLIC_SIZE + \
+     JUNQ_HYBRID_SIGNATURE_SIZE)
+
+typedef struct junq_service_descriptor {
+    uint16_t flags;
+    junq_node_id node_id;
+    junq_role_flags roles;
+    uint64_t issued_ms;
+    uint64_t expires_ms;
+    uint8_t sign_pk[JUNQ_HYBRID_SIGN_PUBLIC_SIZE];
+    uint8_t kem_pk[JUNQ_HYBRID_KEM_PUBLIC_SIZE];
+} junq_service_descriptor;
+
+/*
+ * Builds and signs a service descriptor. node_id is the transport identity;
+ * sign_pk/kem_pk are the service identity. The descriptor is self-signed;
+ * callers must bind node_id to the transport source when receiving it.
+ */
+junq_status junq_descriptor_create(
+    const junq_identity *identity, const junq_node_id *node_id,
+    junq_role_flags roles, uint64_t issued_ms, uint64_t expires_ms,
+    uint8_t out[JUNQ_DESCRIPTOR_SIZE]);
+
+/*
+ * Parses, validates roles/times and verifies the hybrid signature.
+ */
+junq_status junq_descriptor_verify(
+    const uint8_t data[JUNQ_DESCRIPTOR_SIZE], uint64_t now_ms,
+    junq_service_descriptor *out);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* JUNQ_DESCRIPTOR_H */

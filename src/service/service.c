@@ -1,0 +1,1829 @@
+#include "junq/service.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "circuit/circuit_wire.h"
+#include "junq/cell.h"
+#include "junq/onion.h"
+#include "junq/pow.h"
+
+#define JUNQ_SERVICE_MAX_CIRCUITS 64u
+#define JUNQ_SERVICE_MAX_ADMISSIONS 64u
+#define JUNQ_SERVICE_MAX_DESCRIPTORS 64u
+#define JUNQ_SERVICE_CIRCUIT_TTL_MS 60000u
+#define JUNQ_SERVICE_CIRCUIT_REKEY_GRACE_MS 30000u
+#define JUNQ_SERVICE_DESCRIPTOR_TTL_MS 600000u
+#define JUNQ_SERVICE_TRUST_INITIAL_DEFAULT 1u
+#define JUNQ_SERVICE_TRUST_PENALTY_DEFAULT 3u
+#define JUNQ_SERVICE_TRUST_PIN_TTL_MS 600000u
+
+typedef struct junq_service_circuit {
+    uint8_t id[JUNQ_CIRCUIT_ID_SIZE];
+    junq_node_id next_hop;
+    uint8_t key[JUNQ_KEY_SIZE];
+    uint8_t prev_key[JUNQ_KEY_SIZE];
+    uint64_t prev_until_ms;
+    uint64_t expires_ms;
+    uint8_t ttl;
+    int final;
+    uint8_t return_cell[JUNQ_CELL_MAX_SIZE];
+    size_t return_len;
+    int used;
+} junq_service_circuit;
+
+typedef struct junq_service_pending_admission {
+    uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE];
+    uint64_t expires_ms;
+    int used;
+} junq_service_pending_admission;
+
+typedef struct junq_service_descriptor_entry {
+    junq_service_descriptor descriptor;
+    uint8_t raw[JUNQ_DESCRIPTOR_SIZE];
+    uint64_t expires_ms;
+    int direct;
+    int used;
+} junq_service_descriptor_entry;
+
+typedef struct junq_service_admission {
+    uint8_t route_id[JUNQ_ROUTE_ID_SIZE];
+    uint64_t epoch;
+    int used;
+} junq_service_admission;
+
+typedef struct junq_service_reputation_entry {
+    junq_node_id node_id;
+    uint32_t score;
+    uint64_t updated_ms;
+    uint64_t expires_ms;
+    int pinned;
+    int used;
+} junq_service_reputation_entry;
+
+struct junq_service {
+    junq_identity identity;
+    junq_transport *transport;
+    junq_role_flags roles;
+    junq_beacon *beacon;
+    uint8_t pow_params_id;
+    int require_pow;
+    uint32_t allowed_cell_sizes;
+    uint32_t allowed_onion_kems;
+    junq_service_trusted_entry trusted_entry;
+    int allow_transitive_descriptors;
+    junq_service_peer_policy peer_policies[JUNQ_SERVICE_MAX_PEER_POLICIES];
+    size_t peer_policy_count;
+    int require_peer_policy;
+    int tofu_trust;
+    uint32_t trust_min_score;
+    uint32_t trust_initial_score;
+    uint32_t trust_penalty;
+    uint64_t trust_pin_ttl_ms;
+    junq_service_reputation_entry reputations[JUNQ_SERVICE_MAX_REPUTATIONS];
+    size_t reputation_next;
+    junq_clock clock;
+    junq_service_envelope_fn on_envelope;
+    junq_service_circuit_ready_fn on_circuit_ready;
+    void *ctx;
+    junq_replay_window cell_replay;
+    junq_service_admission admissions[JUNQ_SERVICE_ADMISSION_CACHE];
+    size_t admission_next;
+    junq_service_circuit circuits[JUNQ_SERVICE_MAX_CIRCUITS];
+    size_t circuit_next;
+    junq_service_pending_admission pending_admissions[JUNQ_SERVICE_MAX_ADMISSIONS];
+    size_t pending_admission_next;
+    junq_service_descriptor_entry descriptors[JUNQ_SERVICE_MAX_DESCRIPTORS];
+    size_t descriptor_next;
+    junq_service_stats stats;
+};
+
+static int junq_service_cell_size_allowed(const junq_service *service,
+                                          uint32_t cell_size)
+{
+    uint32_t bit;
+
+    if (service->allowed_cell_sizes == 0u) {
+        return 1;
+    }
+    if (cell_size == 4096u) {
+        bit = 1u;
+    } else if (cell_size == 8192u) {
+        bit = 2u;
+    } else if (cell_size == 16384u) {
+        bit = 4u;
+    } else {
+        return 0;
+    }
+    return (service->allowed_cell_sizes & bit) != 0u;
+}
+
+static int junq_service_kem_allowed(const junq_service *service,
+                                    junq_kem_alg alg)
+{
+    if (service->allowed_onion_kems == 0u) {
+        return 1;
+    }
+    return (service->allowed_onion_kems & (1u << (uint32_t)alg)) != 0u;
+}
+
+static junq_status junq_service_now(junq_service *service, uint64_t *out_now)
+{
+    if (service->clock.now_ms == NULL) {
+        junq_status status = junq_clock_system(&service->clock);
+
+        if (status != JUNQ_OK) {
+            return status;
+        }
+    }
+    return junq_clock_now_ms(&service->clock, out_now);
+}
+
+static int junq_service_admitted(junq_service *service,
+                                 const uint8_t route_id[JUNQ_ROUTE_ID_SIZE],
+                                 uint64_t epoch)
+{
+    size_t i;
+
+    for (i = 0u; i < JUNQ_SERVICE_ADMISSION_CACHE; i++) {
+        if (service->admissions[i].used &&
+            service->admissions[i].epoch == epoch &&
+            memcmp(service->admissions[i].route_id, route_id,
+                   JUNQ_ROUTE_ID_SIZE) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void junq_service_admit(junq_service *service,
+                               const uint8_t route_id[JUNQ_ROUTE_ID_SIZE],
+                               uint64_t epoch)
+{
+    junq_service_admission *entry =
+        &service->admissions[service->admission_next];
+
+    memcpy(entry->route_id, route_id, JUNQ_ROUTE_ID_SIZE);
+    entry->epoch = epoch;
+    entry->used = 1;
+    service->admission_next =
+        (service->admission_next + 1u) % JUNQ_SERVICE_ADMISSION_CACHE;
+}
+
+static junq_status junq_service_check_pow(
+    junq_service *service, const junq_node_id *src,
+    const junq_route_ticket *ticket)
+{
+    uint8_t seed[JUNQ_BEACON_SEED_SIZE];
+    uint8_t latest_seed[JUNQ_BEACON_SEED_SIZE];
+    uint64_t latest_epoch = 0u;
+    int fallback = 0;
+    junq_status status;
+
+    if (!service->require_pow) {
+        return JUNQ_OK;
+    }
+    if (service->beacon == NULL) {
+        service->stats.pow_fail++;
+        return JUNQ_ERR_POW;
+    }
+    if (ticket->params_id != service->pow_params_id ||
+        junq_pow_params_get(ticket->params_id) == NULL) {
+        service->stats.pow_fail++;
+        return JUNQ_ERR_POW;
+    }
+    status = junq_beacon_latest_seed(service->beacon, &latest_epoch,
+                                     latest_seed, &fallback);
+    if (status != JUNQ_OK ||
+        !junq_pow_epoch_allowed(latest_epoch, ticket->epoch)) {
+        service->stats.pow_fail++;
+        return JUNQ_ERR_POW;
+    }
+    if (ticket->epoch == latest_epoch) {
+        memcpy(seed, latest_seed, sizeof(seed));
+        status = JUNQ_OK;
+    } else {
+        status = junq_beacon_seed_for_epoch(service->beacon, ticket->epoch,
+                                            seed, &fallback);
+    }
+    if (status != JUNQ_OK) {
+        service->stats.pow_fail++;
+        return JUNQ_ERR_POW;
+    }
+    if (junq_service_admitted(service, ticket->route_id, ticket->epoch)) {
+        service->stats.pow_ok++;
+        return JUNQ_OK;
+    }
+    status = junq_pow_route_verify(ticket->params_id, seed, ticket->route_id,
+                                   src->bytes, ticket->ticket);
+    if (status != JUNQ_OK) {
+        service->stats.pow_fail++;
+        return JUNQ_ERR_POW;
+    }
+    junq_service_admit(service, ticket->route_id, ticket->epoch);
+    service->stats.pow_ok++;
+    return JUNQ_OK;
+}
+
+static junq_status junq_service_deliver(junq_service *service,
+                                        const junq_node_id *src,
+                                        const uint8_t *payload, size_t len,
+                                        uint64_t now_ms)
+{
+    if (len >= 4u && payload[0] == JUNQ_ENVELOPE_VERSION &&
+        payload[3] == (uint8_t)JUNQ_ENVELOPE_COVER) {
+        service->stats.cover_drops++;
+        return JUNQ_OK;
+    }
+    if (service->on_envelope == NULL) {
+        service->stats.cells_dropped++;
+        return JUNQ_ERR_STATE;
+    }
+    service->on_envelope(service->ctx, src, payload, len, now_ms);
+    service->stats.delivered++;
+    return JUNQ_OK;
+}
+
+junq_status junq_service_on_cell(junq_service *service,
+                                 const junq_node_id *src,
+                                 const uint8_t *data, size_t len,
+                                 uint64_t now_ms)
+{
+    junq_cell_header header;
+    const uint8_t *cipher = NULL;
+    size_t cipher_len = 0u;
+    junq_cell cell;
+    junq_onion_peeled peeled;
+    junq_status status;
+
+    if (service == NULL || src == NULL || data == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (service->beacon != NULL) {
+        (void)junq_beacon_mix_entropy_sampled(service->beacon, data, len,
+                                              now_ms);
+    }
+    service->stats.cells_rx++;
+
+    status = junq_cell_parse(data, len, &header, &cipher, &cipher_len);
+    if (status != JUNQ_OK) {
+        service->stats.cells_dropped++;
+        return status;
+    }
+    (void)cipher;
+    (void)cipher_len;
+    if (!junq_service_cell_size_allowed(service, header.cell_size) ||
+        !junq_service_kem_allowed(service, header.kem_alg)) {
+        service->stats.cells_dropped++;
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+
+    if (header.type == JUNQ_CELL_COVER) {
+        service->stats.cells_dropped++;
+        return JUNQ_OK;
+    }
+    if (header.type != JUNQ_CELL_DATA) {
+        service->stats.cells_dropped++;
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+
+    status = junq_replay_check(&service->cell_replay, header.cell_id, now_ms);
+    if (status != JUNQ_OK) {
+        if (status == JUNQ_ERR_REPLAY) {
+            service->stats.replay_drops++;
+        }
+        service->stats.cells_dropped++;
+        return status;
+    }
+
+    memcpy(cell.bytes, data, len);
+    cell.len = len;
+    status = junq_onion_peel(&service->identity, &cell, &peeled);
+    if (status != JUNQ_OK) {
+        if (status == JUNQ_ERR_TTL) {
+            service->stats.ttl_drops++;
+        }
+        service->stats.cells_dropped++;
+        return status;
+    }
+
+    if (peeled.has_ticket) {
+        status = junq_service_check_pow(service, src, &peeled.ticket);
+        if (status != JUNQ_OK) {
+            service->stats.cells_dropped++;
+            return status;
+        }
+    }
+
+    if (peeled.is_final) {
+        return junq_service_deliver(service, src, peeled.payload,
+                                    peeled.payload_len, now_ms);
+    }
+
+    if ((service->roles & JUNQ_ROLE_RELAY) == 0u) {
+        service->stats.cells_dropped++;
+        return JUNQ_ERR_ROLE;
+    }
+    status = junq_transport_send(service->transport, &peeled.next_hop,
+                                 JUNQ_CHANNEL_CELL, peeled.next_cell.bytes,
+                                 peeled.next_cell.len);
+    if (status != JUNQ_OK) {
+        service->stats.cells_dropped++;
+        return status;
+    }
+    service->stats.cells_tx++;
+    service->stats.forwarded++;
+    return JUNQ_OK;
+}
+
+static uint16_t junq_service_rd16(const uint8_t *in)
+{
+    return (uint16_t)(((uint16_t)in[0] << 8) | (uint16_t)in[1]);
+}
+
+static junq_service_circuit *junq_service_circuit_find(
+    junq_service *service, const uint8_t id[JUNQ_CIRCUIT_ID_SIZE],
+    uint64_t now_ms)
+{
+    size_t i;
+
+    for (i = 0u; i < JUNQ_SERVICE_MAX_CIRCUITS; i++) {
+        junq_service_circuit *entry = &service->circuits[i];
+
+        if (!entry->used ||
+            memcmp(entry->id, id, JUNQ_CIRCUIT_ID_SIZE) != 0) {
+            continue;
+        }
+        if (now_ms > entry->expires_ms) {
+            memset(entry, 0, sizeof(*entry));
+            return NULL;
+        }
+        return entry;
+    }
+    return NULL;
+}
+
+static void junq_service_circuit_store(
+    junq_service *service, const uint8_t id[JUNQ_CIRCUIT_ID_SIZE],
+    const junq_node_id *next_hop, const uint8_t key[JUNQ_KEY_SIZE],
+    uint8_t ttl, int final, const uint8_t *return_cell, size_t return_len,
+    uint64_t now_ms)
+{
+    junq_service_circuit *entry = junq_service_circuit_find(service, id,
+                                                            now_ms);
+    size_t i;
+
+    if (entry == NULL) {
+        entry = NULL;
+        for (i = 0u; i < JUNQ_SERVICE_MAX_CIRCUITS; i++) {
+            if (!service->circuits[i].used) {
+                entry = &service->circuits[i];
+                break;
+            }
+        }
+    }
+    if (entry == NULL) {
+        entry = &service->circuits[service->circuit_next];
+        service->circuit_next =
+            (service->circuit_next + 1u) % JUNQ_SERVICE_MAX_CIRCUITS;
+    }
+    memset(entry, 0, sizeof(*entry));
+    memcpy(entry->id, id, JUNQ_CIRCUIT_ID_SIZE);
+    entry->next_hop = *next_hop;
+    memcpy(entry->key, key, JUNQ_KEY_SIZE);
+    entry->expires_ms = now_ms + JUNQ_SERVICE_CIRCUIT_TTL_MS;
+    entry->ttl = ttl;
+    entry->final = final;
+    if (return_cell != NULL && return_len <= JUNQ_CELL_MAX_SIZE) {
+        memcpy(entry->return_cell, return_cell, return_len);
+        entry->return_len = return_len;
+    }
+    entry->used = 1;
+}
+
+static int junq_service_admission_take(
+    junq_service *service, const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE],
+    uint64_t now_ms)
+{
+    size_t i;
+
+    for (i = 0u; i < JUNQ_SERVICE_MAX_ADMISSIONS; i++) {
+        junq_service_pending_admission *entry =
+            &service->pending_admissions[i];
+
+        if (!entry->used ||
+            memcmp(entry->circuit_id, circuit_id,
+                   JUNQ_CIRCUIT_ID_SIZE) != 0) {
+            continue;
+        }
+        if (now_ms > entry->expires_ms) {
+            memset(entry, 0, sizeof(*entry));
+            return 0;
+        }
+        memset(entry, 0, sizeof(*entry));
+        return 1;
+    }
+    return 0;
+}
+
+static void junq_service_admission_store(
+    junq_service *service, const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE],
+    uint64_t expires_ms)
+{
+    junq_service_pending_admission *entry =
+        &service->pending_admissions[service->pending_admission_next];
+
+    memset(entry, 0, sizeof(*entry));
+    memcpy(entry->circuit_id, circuit_id, JUNQ_CIRCUIT_ID_SIZE);
+    entry->expires_ms = expires_ms;
+    entry->used = 1;
+    service->pending_admission_next =
+        (service->pending_admission_next + 1u) % JUNQ_SERVICE_MAX_ADMISSIONS;
+}
+
+static junq_status junq_service_issue_admission(
+    junq_service *service, const junq_node_id *next_hop,
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t now_ms)
+{
+    const junq_node_id *local_id;
+    uint8_t digest[JUNQ_HASH_SIZE];
+    uint8_t signature[JUNQ_HYBRID_SIGNATURE_SIZE];
+    uint8_t message[JUNQ_CIRCUIT_ADMISSION_SIZE];
+    uint64_t expires = now_ms + JUNQ_SERVICE_CIRCUIT_TTL_MS;
+    junq_status status;
+
+    local_id = junq_transport_local_id(service->transport);
+    if (local_id == NULL) {
+        return JUNQ_ERR_STATE;
+    }
+    status = junq_circuit_admission_digest(circuit_id, local_id, expires,
+                                           digest);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    status = junq_identity_sign(&service->identity, digest, sizeof(digest),
+                                signature);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    status = junq_circuit_admission_encode(circuit_id, local_id, expires,
+                                           signature, message);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    return junq_transport_send(service->transport, next_hop,
+                               JUNQ_CHANNEL_CONTROL, message,
+                               sizeof(message));
+}
+
+static const junq_service_descriptor *junq_service_descriptor_find(
+    const junq_service *service, const junq_node_id *node_id,
+    uint64_t now_ms, int direct_only);
+
+static int junq_service_reputation_permits(
+    junq_service *service, const junq_node_id *node_id, uint64_t now_ms,
+    int allow_tofu, junq_role_flags roles);
+static void junq_service_reputation_reward(
+    junq_service *service, const junq_node_id *node_id, uint64_t now_ms);
+static int junq_service_reputation_penalize(
+    junq_service *service, const junq_node_id *node_id, uint64_t now_ms);
+static void junq_service_descriptor_remove(
+    junq_service *service, const junq_node_id *node_id);
+
+static junq_status junq_service_verify_admission(
+    junq_service *service, const junq_node_id *src, const uint8_t *data,
+    size_t len, uint64_t now_ms)
+{
+    uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE];
+    junq_node_id entry_node;
+    uint64_t expires = 0u;
+    uint8_t signature[JUNQ_HYBRID_SIGNATURE_SIZE];
+    uint8_t digest[JUNQ_HASH_SIZE];
+    const uint8_t *sign_pk = NULL;
+    const junq_service_descriptor *descriptor = NULL;
+    junq_status status;
+
+    if (service->trusted_entry.enabled) {
+        if (!junq_node_id_equal(src, &service->trusted_entry.node_id)) {
+            return JUNQ_ERR_CRYPTO;
+        }
+        sign_pk = service->trusted_entry.sign_pk;
+    } else {
+        descriptor = junq_service_descriptor_find(service, src, now_ms, 1);
+        if (descriptor == NULL ||
+            (descriptor->roles & JUNQ_ROLE_RELAY) == 0u ||
+            !junq_service_reputation_permits(service, src, now_ms, 0,
+                                             descriptor->roles)) {
+            return JUNQ_ERR_CRYPTO;
+        }
+        sign_pk = descriptor->sign_pk;
+    }
+    status = junq_circuit_admission_decode(data, len, circuit_id, &entry_node,
+                                           &expires, signature);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    if (!junq_node_id_equal(&entry_node, src) || now_ms > expires) {
+        return JUNQ_ERR_CRYPTO;
+    }
+    status = junq_circuit_admission_digest(circuit_id, &entry_node, expires,
+                                           digest);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    status = junq_identity_verify(sign_pk, digest, sizeof(digest), signature);
+    if (status == JUNQ_OK) {
+        junq_service_admission_store(service, circuit_id, expires);
+        if (descriptor != NULL) {
+            junq_service_reputation_reward(service, src, now_ms);
+        }
+        return JUNQ_OK;
+    }
+    if (descriptor != NULL &&
+        junq_service_reputation_penalize(service, src, now_ms)) {
+        junq_service_descriptor_remove(service, src);
+    }
+    return status;
+}
+
+static int junq_service_descriptor_allowed(
+    const junq_service *service, const junq_service_descriptor *descriptor)
+{
+    size_t i;
+
+    if (!service->require_peer_policy) {
+        return 1;
+    }
+    for (i = 0u; i < service->peer_policy_count; i++) {
+        const junq_service_peer_policy *policy = &service->peer_policies[i];
+
+        if (junq_node_id_equal(&policy->node_id, &descriptor->node_id)) {
+            return (descriptor->roles & policy->required_roles) ==
+                   policy->required_roles;
+        }
+    }
+    return 0;
+}
+
+static void junq_service_descriptor_store(
+    junq_service *service, const junq_service_descriptor *descriptor,
+    const uint8_t raw[JUNQ_DESCRIPTOR_SIZE], uint64_t now_ms, int direct)
+{
+    junq_service_descriptor_entry *entry = NULL;
+    size_t i;
+
+    for (i = 0u; i < JUNQ_SERVICE_MAX_DESCRIPTORS; i++) {
+        if (service->descriptors[i].used &&
+            junq_node_id_equal(&service->descriptors[i].descriptor.node_id,
+                               &descriptor->node_id)) {
+            entry = &service->descriptors[i];
+            break;
+        }
+    }
+    if (entry == NULL) {
+        for (i = 0u; i < JUNQ_SERVICE_MAX_DESCRIPTORS; i++) {
+            if (!service->descriptors[i].used) {
+                entry = &service->descriptors[i];
+                break;
+            }
+        }
+    }
+    if (entry == NULL) {
+        entry = &service->descriptors[service->descriptor_next];
+        service->descriptor_next =
+            (service->descriptor_next + 1u) % JUNQ_SERVICE_MAX_DESCRIPTORS;
+    }
+    if (entry->used && entry->direct && !direct) {
+        return; /* never downgrade a direct descriptor to forwarded */
+    }
+    memset(entry, 0, sizeof(*entry));
+    entry->descriptor = *descriptor;
+    if (raw != NULL) {
+        memcpy(entry->raw, raw, JUNQ_DESCRIPTOR_SIZE);
+    }
+    entry->expires_ms = descriptor->expires_ms;
+    entry->direct = direct ? 1 : 0;
+    entry->used = 1;
+    service->stats.descriptors++;
+    (void)now_ms;
+}
+
+static const junq_service_descriptor_entry *junq_service_descriptor_entry_find(
+    const junq_service *service, const junq_node_id *node_id,
+    uint64_t now_ms, int direct_only)
+{
+    size_t i;
+
+    for (i = 0u; i < JUNQ_SERVICE_MAX_DESCRIPTORS; i++) {
+        const junq_service_descriptor_entry *entry = &service->descriptors[i];
+
+        if (!entry->used ||
+            !junq_node_id_equal(&entry->descriptor.node_id, node_id)) {
+            continue;
+        }
+        if (now_ms > entry->expires_ms) {
+            continue;
+        }
+        if (direct_only && !entry->direct) {
+            continue;
+        }
+        return entry;
+    }
+    return NULL;
+}
+
+static const junq_service_descriptor *junq_service_descriptor_find(
+    const junq_service *service, const junq_node_id *node_id,
+    uint64_t now_ms, int direct_only)
+{
+    const junq_service_descriptor_entry *entry =
+        junq_service_descriptor_entry_find(service, node_id, now_ms,
+                                           direct_only);
+
+    return (entry != NULL) ? &entry->descriptor : NULL;
+}
+
+junq_status junq_service_descriptor_get_ex(
+    const junq_service *service, const junq_node_id *node_id,
+    uint64_t now_ms, junq_service_descriptor *out, int *out_direct)
+{
+    const junq_service_descriptor_entry *entry;
+
+    if (service == NULL || node_id == NULL || out == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    entry = junq_service_descriptor_entry_find(service, node_id, now_ms, 0);
+    if (entry == NULL) {
+        return JUNQ_ERR_NOT_FOUND;
+    }
+    *out = entry->descriptor;
+    if (out_direct != NULL) {
+        *out_direct = entry->direct;
+    }
+    return JUNQ_OK;
+}
+
+junq_status junq_service_descriptor_get(
+    const junq_service *service, const junq_node_id *node_id,
+    uint64_t now_ms, junq_service_descriptor *out)
+{
+    return junq_service_descriptor_get_ex(service, node_id, now_ms, out,
+                                          NULL);
+}
+
+static void junq_service_descriptor_remove(
+    junq_service *service, const junq_node_id *node_id)
+{
+    size_t i;
+
+    for (i = 0u; i < JUNQ_SERVICE_MAX_DESCRIPTORS; i++) {
+        junq_service_descriptor_entry *entry = &service->descriptors[i];
+
+        if (entry->used &&
+            junq_node_id_equal(&entry->descriptor.node_id, node_id)) {
+            memset(entry, 0, sizeof(*entry));
+            return;
+        }
+    }
+}
+
+static int junq_service_peer_policy_contains(
+    const junq_service *service, const junq_node_id *node_id)
+{
+    size_t i;
+
+    for (i = 0u; i < service->peer_policy_count; i++) {
+        if (junq_node_id_equal(&service->peer_policies[i].node_id,
+                               node_id)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static junq_service_reputation_entry *junq_service_reputation_lookup(
+    junq_service *service, const junq_node_id *node_id, uint64_t now_ms)
+{
+    size_t i;
+
+    for (i = 0u; i < JUNQ_SERVICE_MAX_REPUTATIONS; i++) {
+        junq_service_reputation_entry *entry = &service->reputations[i];
+
+        if (!entry->used ||
+            !junq_node_id_equal(&entry->node_id, node_id)) {
+            continue;
+        }
+        if (entry->expires_ms != 0u && now_ms > entry->expires_ms) {
+            memset(entry, 0, sizeof(*entry));
+            return NULL;
+        }
+        return entry;
+    }
+    return NULL;
+}
+
+static junq_service_reputation_entry *junq_service_reputation_put(
+    junq_service *service, const junq_node_id *node_id, uint32_t score,
+    uint64_t updated_ms, uint64_t expires_ms, int pinned)
+{
+    junq_service_reputation_entry *entry =
+        junq_service_reputation_lookup(service, node_id, updated_ms);
+    size_t i;
+
+    if (entry == NULL) {
+        for (i = 0u; i < JUNQ_SERVICE_MAX_REPUTATIONS; i++) {
+            if (!service->reputations[i].used) {
+                entry = &service->reputations[i];
+                break;
+            }
+        }
+    }
+    if (entry == NULL) {
+        entry = &service->reputations[service->reputation_next];
+        service->reputation_next =
+            (service->reputation_next + 1u) % JUNQ_SERVICE_MAX_REPUTATIONS;
+    }
+    memset(entry, 0, sizeof(*entry));
+    entry->node_id = *node_id;
+    entry->score = score;
+    entry->updated_ms = updated_ms;
+    entry->pinned = pinned ? 1 : 0;
+    entry->expires_ms = expires_ms;
+    entry->used = 1;
+    return entry;
+}
+
+static junq_service_reputation_entry *junq_service_reputation_store(
+    junq_service *service, const junq_node_id *node_id, uint32_t score,
+    uint64_t now_ms, int pinned)
+{
+    uint64_t expires_ms = 0u;
+
+    if (pinned && service->trust_pin_ttl_ms != 0u) {
+        expires_ms = now_ms + service->trust_pin_ttl_ms;
+    }
+    return junq_service_reputation_put(service, node_id, score, now_ms,
+                                      expires_ms, pinned);
+}
+
+static int junq_service_reputation_permits(
+    junq_service *service, const junq_node_id *node_id, uint64_t now_ms,
+    int allow_tofu, junq_role_flags roles)
+{
+    junq_service_reputation_entry *entry =
+        junq_service_reputation_lookup(service, node_id, now_ms);
+
+    if (entry != NULL) {
+        return entry->score >= service->trust_min_score;
+    }
+    if (junq_service_peer_policy_contains(service, node_id)) {
+        (void)junq_service_reputation_store(
+            service, node_id, service->trust_initial_score, now_ms, 0);
+        return service->trust_initial_score >= service->trust_min_score;
+    }
+    if (!allow_tofu || !service->tofu_trust ||
+        (roles & JUNQ_ROLE_RELAY) == 0u ||
+        service->trust_initial_score < service->trust_min_score) {
+        return 0;
+    }
+    (void)junq_service_reputation_store(service, node_id,
+                                        service->trust_initial_score, now_ms,
+                                        1);
+    service->stats.trust_pins++;
+    return 1;
+}
+
+static void junq_service_reputation_reward(
+    junq_service *service, const junq_node_id *node_id, uint64_t now_ms)
+{
+    junq_service_reputation_entry *entry =
+        junq_service_reputation_lookup(service, node_id, now_ms);
+
+    if (entry == NULL) {
+        return;
+    }
+    if (entry->score < JUNQ_SERVICE_TRUST_MAX_SCORE) {
+        entry->score++;
+    }
+    entry->updated_ms = now_ms;
+}
+
+static int junq_service_reputation_penalize(
+    junq_service *service, const junq_node_id *node_id, uint64_t now_ms)
+{
+    junq_service_reputation_entry *entry =
+        junq_service_reputation_lookup(service, node_id, now_ms);
+
+    if (entry == NULL) {
+        return 0;
+    }
+    entry->score = (entry->score > service->trust_penalty)
+                       ? entry->score - service->trust_penalty
+                       : 0u;
+    entry->updated_ms = now_ms;
+    service->stats.trust_penalties++;
+    if (entry->pinned && entry->score < service->trust_min_score) {
+        memset(entry, 0, sizeof(*entry));
+        service->stats.trust_revocations++;
+        return 1;
+    }
+    return 0;
+}
+
+junq_status junq_service_reputation_get(
+    const junq_service *service, const junq_node_id *node_id,
+    uint64_t now_ms, junq_service_reputation *out)
+{
+    size_t i;
+
+    if (service == NULL || node_id == NULL || out == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    for (i = 0u; i < JUNQ_SERVICE_MAX_REPUTATIONS; i++) {
+        const junq_service_reputation_entry *entry =
+            &service->reputations[i];
+
+        if (!entry->used ||
+            !junq_node_id_equal(&entry->node_id, node_id)) {
+            continue;
+        }
+        if (entry->expires_ms != 0u && now_ms > entry->expires_ms) {
+            return JUNQ_ERR_NOT_FOUND;
+        }
+        memset(out, 0, sizeof(*out));
+        out->node_id = entry->node_id;
+        out->score = entry->score;
+        out->updated_ms = entry->updated_ms;
+        out->expires_ms = entry->expires_ms;
+        out->pinned = entry->pinned;
+        return JUNQ_OK;
+    }
+    return JUNQ_ERR_NOT_FOUND;
+}
+
+static uint64_t junq_service_add_ttl(uint64_t now_ms, uint64_t ttl_ms)
+{
+    return (ttl_ms > UINT64_MAX - now_ms) ? UINT64_MAX : now_ms + ttl_ms;
+}
+
+junq_status junq_service_trust_pin(junq_service *service,
+                                   const junq_node_id *node_id,
+                                   uint32_t score, uint64_t ttl_ms,
+                                   uint64_t now_ms)
+{
+    uint64_t expires_ms = 0u;
+
+    if (service == NULL || node_id == NULL ||
+        junq_node_id_is_zero(node_id) ||
+        score > JUNQ_SERVICE_TRUST_MAX_SCORE ||
+        score < service->trust_min_score) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (ttl_ms == 0u) {
+        ttl_ms = service->trust_pin_ttl_ms;
+    }
+    if (ttl_ms != 0u) {
+        expires_ms = junq_service_add_ttl(now_ms, ttl_ms);
+    }
+    (void)junq_service_reputation_put(service, node_id, score, now_ms,
+                                      expires_ms, 1);
+    return JUNQ_OK;
+}
+
+junq_status junq_service_trust_revoke(junq_service *service,
+                                      const junq_node_id *node_id)
+{
+    junq_service_reputation_entry *entry;
+
+    if (service == NULL || node_id == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    entry = junq_service_reputation_lookup(service, node_id, 0u);
+    if (entry == NULL) {
+        return JUNQ_ERR_NOT_FOUND;
+    }
+    memset(entry, 0, sizeof(*entry));
+    junq_service_descriptor_remove(service, node_id);
+    return JUNQ_OK;
+}
+
+junq_status junq_service_trust_list(const junq_service *service,
+                                    uint64_t now_ms,
+                                    junq_service_reputation *out,
+                                    size_t cap, size_t *count)
+{
+    size_t i;
+    size_t written = 0u;
+
+    if (service == NULL || count == NULL ||
+        (cap != 0u && out == NULL)) {
+        return JUNQ_ERR_INVALID;
+    }
+    for (i = 0u; i < JUNQ_SERVICE_MAX_REPUTATIONS; i++) {
+        const junq_service_reputation_entry *entry =
+            &service->reputations[i];
+
+        if (!entry->used) {
+            continue;
+        }
+        if (entry->expires_ms != 0u && now_ms > entry->expires_ms) {
+            continue;
+        }
+        if (out != NULL && written < cap) {
+            memset(&out[written], 0, sizeof(out[written]));
+            out[written].node_id = entry->node_id;
+            out[written].score = entry->score;
+            out[written].updated_ms = entry->updated_ms;
+            out[written].expires_ms = entry->expires_ms;
+            out[written].pinned = entry->pinned;
+        }
+        written++;
+    }
+    *count = written;
+    return (cap != 0u && written > cap) ? JUNQ_ERR_LIMIT : JUNQ_OK;
+}
+
+static int junq_service_parse_dec(const char *text, size_t len,
+                                  uint64_t *out)
+{
+    uint64_t value = 0u;
+    size_t i;
+
+    if (text == NULL || out == NULL || len == 0u) {
+        return 0;
+    }
+    for (i = 0u; i < len; i++) {
+        uint64_t digit;
+
+        if (text[i] < '0' || text[i] > '9') {
+            return 0;
+        }
+        digit = (uint64_t)(text[i] - '0');
+        if (value > (UINT64_MAX - digit) / 10u) {
+            return 0;
+        }
+        value = value * 10u + digit;
+    }
+    *out = value;
+    return 1;
+}
+
+junq_status junq_service_trust_export(const junq_service *service,
+                                      uint64_t now_ms, uint8_t *out,
+                                      size_t cap, size_t *out_len)
+{
+    static const char header[] = "JRPT1\n";
+    size_t pos = sizeof(header) - 1u;
+    size_t i;
+
+    if (service == NULL || out == NULL || out_len == NULL ||
+        cap < sizeof(header) - 1u) {
+        return JUNQ_ERR_INVALID;
+    }
+    memcpy(out, header, sizeof(header) - 1u);
+    for (i = 0u; i < JUNQ_SERVICE_MAX_REPUTATIONS; i++) {
+        const junq_service_reputation_entry *entry =
+            &service->reputations[i];
+        char hex[JUNQ_NODE_ID_TEXT_SIZE];
+        char line[112];
+        int line_len;
+
+        if (!entry->used) {
+            continue;
+        }
+        if (entry->expires_ms != 0u && now_ms > entry->expires_ms) {
+            continue;
+        }
+        if (junq_node_id_to_hex(&entry->node_id, hex) != JUNQ_OK) {
+            continue;
+        }
+        line_len = snprintf(line, sizeof(line), "%s %u %llu %u\n", hex,
+                            (unsigned)entry->score,
+                            (unsigned long long)entry->expires_ms,
+                            entry->pinned ? 1u : 0u);
+        if (line_len <= 0 || (size_t)line_len >= sizeof(line) ||
+            pos + (size_t)line_len > cap) {
+            return JUNQ_ERR_LIMIT;
+        }
+        memcpy(out + pos, line, (size_t)line_len);
+        pos += (size_t)line_len;
+    }
+    *out_len = pos;
+    return JUNQ_OK;
+}
+
+junq_status junq_service_trust_import(junq_service *service,
+                                      const uint8_t *data, size_t len,
+                                      uint64_t now_ms)
+{
+    struct parsed_entry {
+        junq_node_id node_id;
+        uint32_t score;
+        uint64_t expires_ms;
+        int pinned;
+    } parsed[JUNQ_SERVICE_MAX_REPUTATIONS];
+    static const char header[] = "JRPT1\n";
+    size_t count = 0u;
+    size_t pos = sizeof(header) - 1u;
+    size_t i;
+
+    if (service == NULL || data == NULL ||
+        len < sizeof(header) - 1u || len > JUNQ_SERVICE_TRUST_EXPORT_MAX ||
+        memcmp(data, header, sizeof(header) - 1u) != 0) {
+        return JUNQ_ERR_INVALID;
+    }
+    while (pos < len) {
+        const uint8_t *line = data + pos;
+        const uint8_t *nl = memchr(line, '\n', len - pos);
+        char line_buf[112];
+        char *tokens[4];
+        size_t token_count = 0u;
+        size_t line_len;
+        char *p;
+        char hex[JUNQ_NODE_ID_TEXT_SIZE];
+        uint64_t score = 0u;
+        uint64_t expires = 0u;
+        uint64_t pinned = 0u;
+
+        if (nl == NULL || count >= JUNQ_SERVICE_MAX_REPUTATIONS) {
+            return JUNQ_ERR_INVALID;
+        }
+        line_len = (size_t)(nl - line);
+        if (line_len == 0u || line_len >= sizeof(line_buf)) {
+            return JUNQ_ERR_INVALID;
+        }
+        memcpy(line_buf, line, line_len);
+        line_buf[line_len] = '\0';
+        p = line_buf;
+        while (*p != '\0') {
+            if (*p == ' ' || token_count >= 4u) {
+                return JUNQ_ERR_INVALID;
+            }
+            tokens[token_count++] = p;
+            while (*p != '\0' && *p != ' ') {
+                p++;
+            }
+            if (*p == ' ') {
+                *p = '\0';
+                p++;
+                if (*p == '\0') {
+                    return JUNQ_ERR_INVALID;
+                }
+            }
+        }
+        if (token_count != 4u ||
+            strlen(tokens[0]) != JUNQ_NODE_ID_HEX_SIZE ||
+            !junq_service_parse_dec(tokens[1], strlen(tokens[1]), &score) ||
+            !junq_service_parse_dec(tokens[2], strlen(tokens[2]), &expires) ||
+            !junq_service_parse_dec(tokens[3], strlen(tokens[3]), &pinned) ||
+            score > JUNQ_SERVICE_TRUST_MAX_SCORE || pinned > 1u ||
+            (pinned == 0u && expires != 0u)) {
+            return JUNQ_ERR_INVALID;
+        }
+        memcpy(hex, tokens[0], JUNQ_NODE_ID_HEX_SIZE);
+        hex[JUNQ_NODE_ID_HEX_SIZE] = '\0';
+        if (junq_node_id_from_hex(&parsed[count].node_id, hex) != JUNQ_OK ||
+            junq_node_id_is_zero(&parsed[count].node_id)) {
+            return JUNQ_ERR_INVALID;
+        }
+        parsed[count].score = (uint32_t)score;
+        parsed[count].expires_ms = expires;
+        parsed[count].pinned = (int)pinned;
+        count++;
+        pos += line_len + 1u;
+    }
+    memset(service->reputations, 0, sizeof(service->reputations));
+    service->reputation_next = 0u;
+    for (i = 0u; i < count; i++) {
+        if (parsed[i].expires_ms != 0u && now_ms > parsed[i].expires_ms) {
+            continue;
+        }
+        (void)junq_service_reputation_put(
+            service, &parsed[i].node_id, parsed[i].score, now_ms,
+            parsed[i].expires_ms, parsed[i].pinned);
+    }
+    return JUNQ_OK;
+}
+
+junq_status junq_service_forward_descriptors(junq_service *service,
+                                             const junq_node_id *dst,
+                                             uint64_t now_ms)
+{
+    size_t i;
+
+    if (service == NULL || dst == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    for (i = 0u; i < JUNQ_SERVICE_MAX_DESCRIPTORS; i++) {
+        junq_service_descriptor_entry *entry = &service->descriptors[i];
+        junq_status status;
+
+        if (!entry->used || now_ms > entry->expires_ms) {
+            continue;
+        }
+        status = junq_transport_send(service->transport, dst,
+                                     JUNQ_CHANNEL_CONTROL, entry->raw,
+                                     JUNQ_DESCRIPTOR_SIZE);
+        if (status != JUNQ_OK) {
+            return status;
+        }
+    }
+    return JUNQ_OK;
+}
+
+junq_status junq_service_publish_descriptor(junq_service *service,
+                                            const junq_node_id *dst,
+                                            uint64_t now_ms)
+{
+    const junq_node_id *local_id;
+    uint8_t data[JUNQ_DESCRIPTOR_SIZE];
+    junq_status status;
+
+    if (service == NULL || dst == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    local_id = junq_transport_local_id(service->transport);
+    if (local_id == NULL) {
+        return JUNQ_ERR_STATE;
+    }
+    status = junq_descriptor_create(
+        &service->identity, local_id, service->roles, now_ms,
+        now_ms + JUNQ_SERVICE_DESCRIPTOR_TTL_MS, data);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    return junq_transport_send(service->transport, dst,
+                               JUNQ_CHANNEL_CONTROL, data, sizeof(data));
+}
+
+static junq_status junq_service_circuit_setup(
+    junq_service *service, const junq_node_id *src, const uint8_t *data,
+    size_t len, uint64_t now_ms)
+{
+    junq_circuit_setup_header header;
+    const uint8_t *cipher = NULL;
+    size_t cipher_len = 0u;
+    uint8_t plaintext[JUNQ_CELL_MAX_CIPHER];
+    uint8_t shared[JUNQ_KEY_SIZE];
+    uint8_t setup_key[JUNQ_KEY_SIZE];
+    uint8_t setup_nonce[JUNQ_NONCE_SIZE];
+    uint8_t data_key[JUNQ_KEY_SIZE];
+    size_t ct_len;
+    size_t header_size;
+    size_t plaintext_len;
+    size_t base;
+    size_t ticket_off;
+    size_t inner_off;
+    uint16_t inner_len;
+    uint16_t return_len = 0u;
+    const uint8_t *return_cell = NULL;
+    uint8_t flags;
+    junq_node_id next_hop;
+    uint8_t next_ttl;
+    const uint8_t *kem_sk;
+    size_t kem_sk_len = 0u;
+    junq_status status;
+
+    status = junq_circuit_setup_parse(data, len, &header, &cipher,
+                                      &cipher_len);
+    if (status != JUNQ_OK) {
+        service->stats.circuit_drops++;
+        return status;
+    }
+    if (!junq_service_kem_allowed(service, header.kem_alg)) {
+        service->stats.circuit_drops++;
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+    ct_len = junq_kem_ciphertext_size(header.kem_alg);
+    header_size = junq_circuit_setup_header_size(header.kem_alg);
+    kem_sk = junq_identity_kem_sk_for(&service->identity, header.kem_alg,
+                                      &kem_sk_len);
+    if (ct_len == 0u || header_size == 0u || kem_sk == NULL ||
+        kem_sk_len != junq_kem_secret_size(header.kem_alg)) {
+        service->stats.circuit_drops++;
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+    status = junq_kem_decaps_alg(header.kem_alg, kem_sk, header.kem_ct,
+                                 shared);
+    if (status != JUNQ_OK) {
+        service->stats.circuit_drops++;
+        return status;
+    }
+    status = junq_circuit_derive_setup(header.cell_id, header.kem_ct, ct_len,
+                                       shared, setup_key, setup_nonce);
+    if (status == JUNQ_OK) {
+        status = junq_circuit_derive_data_key(header.cell_id, header.kem_ct,
+                                              ct_len, shared, data_key);
+    }
+    junq_secure_zero(shared, sizeof(shared));
+    if (status != JUNQ_OK) {
+        service->stats.circuit_drops++;
+        return status;
+    }
+    plaintext_len = sizeof(plaintext);
+    status = junq_aead_open(setup_key, setup_nonce, data, header_size, cipher,
+                            cipher_len, plaintext, &plaintext_len);
+    junq_secure_zero(setup_key, sizeof(setup_key));
+    junq_secure_zero(setup_nonce, sizeof(setup_nonce));
+    if (status != JUNQ_OK) {
+        junq_secure_zero(data_key, sizeof(data_key));
+        service->stats.circuit_drops++;
+        return status;
+    }
+    base = 82u + ct_len;
+    ticket_off = base + 2u;
+    if (plaintext_len < base + 2u) {
+        junq_secure_zero(data_key, sizeof(data_key));
+        junq_secure_zero(plaintext, sizeof(plaintext));
+        service->stats.circuit_drops++;
+        return JUNQ_ERR_INVALID;
+    }
+    memcpy(next_hop.bytes, plaintext, JUNQ_NODE_ID_SIZE);
+    next_ttl = plaintext[32];
+    flags = plaintext[33];
+    inner_len = junq_service_rd16(plaintext + base);
+    inner_off = ticket_off +
+                ((flags & 1u) ? JUNQ_CIRCUIT_TICKET_SIZE : 0u);
+    if ((flags & ~3u) != 0u ||
+        inner_off + (size_t)inner_len > plaintext_len) {
+        junq_secure_zero(data_key, sizeof(data_key));
+        junq_secure_zero(plaintext, sizeof(plaintext));
+        service->stats.circuit_drops++;
+        return JUNQ_ERR_INVALID;
+    }
+    if ((flags & 2u) != 0u) {
+        size_t return_off = inner_off + inner_len;
+
+        if (!junq_node_id_is_zero(&next_hop) ||
+            return_off + 2u > plaintext_len) {
+            junq_secure_zero(data_key, sizeof(data_key));
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            service->stats.circuit_drops++;
+            return JUNQ_ERR_INVALID;
+        }
+        return_len = junq_service_rd16(plaintext + return_off);
+        if (return_off + 2u + (size_t)return_len > plaintext_len ||
+            return_len > JUNQ_CELL_MAX_SIZE) {
+            junq_secure_zero(data_key, sizeof(data_key));
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            service->stats.circuit_drops++;
+            return JUNQ_ERR_INVALID;
+        }
+        return_cell = plaintext + return_off + 2u;
+    }
+    if (service->trusted_entry.enabled) {
+        if (!junq_node_id_equal(src, &service->trusted_entry.node_id) ||
+            !junq_service_admission_take(service, header.circuit_id, now_ms)) {
+            junq_secure_zero(data_key, sizeof(data_key));
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            service->stats.circuit_drops++;
+            return JUNQ_ERR_CRYPTO;
+        }
+    } else {
+        const junq_service_descriptor *src_descriptor =
+            junq_service_descriptor_find(service, src, now_ms, 1);
+
+        if (src_descriptor != NULL &&
+            (src_descriptor->roles & JUNQ_ROLE_RELAY) != 0u) {
+            if (!junq_service_admission_take(service, header.circuit_id,
+                                             now_ms)) {
+                junq_secure_zero(data_key, sizeof(data_key));
+                junq_secure_zero(plaintext, sizeof(plaintext));
+                service->stats.circuit_drops++;
+                return JUNQ_ERR_CRYPTO;
+            }
+        } else {
+            junq_route_ticket ticket;
+
+            if ((flags & 1u) == 0u) {
+                junq_secure_zero(data_key, sizeof(data_key));
+                junq_secure_zero(plaintext, sizeof(plaintext));
+                service->stats.circuit_drops++;
+                return JUNQ_ERR_POW;
+            }
+            status = junq_route_ticket_decode(plaintext + ticket_off, &ticket);
+            if (status != JUNQ_OK ||
+                memcmp(ticket.route_id, header.circuit_id,
+                       JUNQ_CIRCUIT_ID_SIZE) != 0) {
+                junq_secure_zero(data_key, sizeof(data_key));
+                junq_secure_zero(plaintext, sizeof(plaintext));
+                service->stats.circuit_drops++;
+                return JUNQ_ERR_POW;
+            }
+            status = junq_service_check_pow(service, src, &ticket);
+            if (status != JUNQ_OK) {
+                junq_secure_zero(data_key, sizeof(data_key));
+                junq_secure_zero(plaintext, sizeof(plaintext));
+                service->stats.circuit_drops++;
+                return status;
+            }
+        }
+    }
+    junq_service_circuit_store(service, header.circuit_id, &next_hop, data_key,
+                               next_ttl,
+                               junq_node_id_is_zero(&next_hop), return_cell,
+                               return_len, now_ms);
+    service->stats.circuit_setups++;
+    junq_secure_zero(data_key, sizeof(data_key));
+    if (junq_node_id_is_zero(&next_hop)) {
+        junq_node_id client_id;
+
+        if (header.ttl != 1u) {
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            service->stats.circuit_drops++;
+            return JUNQ_ERR_TTL;
+        }
+        memcpy(client_id.bytes, plaintext + 34u, JUNQ_NODE_ID_SIZE);
+        if (return_cell != NULL && return_len != 0u) {
+            status = junq_transport_send(service->transport, src,
+                                         JUNQ_CHANNEL_CELL, return_cell,
+                                         return_len);
+            if (status == JUNQ_OK) {
+                junq_secure_zero(plaintext, sizeof(plaintext));
+                return JUNQ_OK;
+            }
+        }
+        if (!junq_node_id_is_zero(&client_id)) {
+            uint8_t ready[JUNQ_CIRCUIT_READY_SIZE];
+
+            if (junq_circuit_ready_encode(header.circuit_id, 1u, ready) ==
+                JUNQ_OK) {
+                (void)junq_transport_send(service->transport, &client_id,
+                                          JUNQ_CHANNEL_CONTROL, ready,
+                                          sizeof(ready));
+            }
+        }
+        junq_secure_zero(plaintext, sizeof(plaintext));
+        return JUNQ_OK;
+    }
+    if ((service->roles & JUNQ_ROLE_RELAY) == 0u ||
+        header.ttl <= 1u || next_ttl == 0u ||
+        next_ttl != (uint8_t)(header.ttl - 1u) ||
+        inner_len < 1u || inner_len > JUNQ_CIRCUIT_MAX_CELL) {
+        junq_secure_zero(plaintext, sizeof(plaintext));
+        service->stats.circuit_drops++;
+        return JUNQ_ERR_TTL;
+    }
+    status = junq_service_issue_admission(service, &next_hop,
+                                          header.circuit_id, now_ms);
+    if (status == JUNQ_OK) {
+        status = junq_transport_send(service->transport, &next_hop,
+                                     JUNQ_CHANNEL_CIRCUIT,
+                                     plaintext + inner_off, inner_len);
+    }
+    junq_secure_zero(plaintext, sizeof(plaintext));
+    if (status != JUNQ_OK) {
+        service->stats.circuit_drops++;
+        return status;
+    }
+    return JUNQ_OK;
+}
+
+static junq_status junq_service_apply_rekey(
+    junq_service *service, junq_service_circuit *entry,
+    const uint8_t *payload, size_t payload_len, uint64_t now_ms,
+    const uint8_t **ack_cell, size_t *ack_len)
+{
+    junq_circuit_rekey_info info;
+    const uint8_t *kem_sk;
+    size_t kem_sk_len = 0u;
+    uint8_t shared[JUNQ_KEY_SIZE];
+    uint8_t new_key[JUNQ_KEY_SIZE];
+    junq_status status;
+
+    if (ack_cell != NULL) {
+        *ack_cell = NULL;
+    }
+    if (ack_len != NULL) {
+        *ack_len = 0u;
+    }
+    status = junq_circuit_rekey_parse(payload, payload_len, &info);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    if ((info.flags & ~JUNQ_CIRCUIT_REKEY_FLAG_ACK) != 0u) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (!junq_service_kem_allowed(service, info.alg)) {
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+    kem_sk = junq_identity_kem_sk_for(&service->identity, info.alg,
+                                      &kem_sk_len);
+    if (kem_sk == NULL ||
+        kem_sk_len != junq_kem_secret_size(info.alg)) {
+        return JUNQ_ERR_UNSUPPORTED;
+    }
+    status = junq_kem_decaps_alg(info.alg, kem_sk, info.kem_ct, shared);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    status = junq_circuit_derive_data_key(info.cell_id, info.kem_ct,
+                                          info.kem_ct_len, shared, new_key);
+    junq_secure_zero(shared, sizeof(shared));
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    if ((info.flags & JUNQ_CIRCUIT_REKEY_FLAG_ACK) != 0u) {
+        uint16_t return_len;
+
+        if (info.extra_len < 2u) {
+            junq_secure_zero(new_key, sizeof(new_key));
+            return JUNQ_ERR_INVALID;
+        }
+        return_len = junq_service_rd16(info.extra);
+        if (info.extra_len != 2u + (size_t)return_len ||
+            return_len > JUNQ_CELL_MAX_SIZE) {
+            junq_secure_zero(new_key, sizeof(new_key));
+            return JUNQ_ERR_INVALID;
+        }
+        if (ack_cell != NULL) {
+            *ack_cell = info.extra + 2u;
+        }
+        if (ack_len != NULL) {
+            *ack_len = return_len;
+        }
+    }
+    if (memcmp(entry->key, new_key, JUNQ_KEY_SIZE) != 0) {
+        memcpy(entry->prev_key, entry->key, JUNQ_KEY_SIZE);
+        entry->prev_until_ms =
+            now_ms + JUNQ_SERVICE_CIRCUIT_REKEY_GRACE_MS;
+        memcpy(entry->key, new_key, JUNQ_KEY_SIZE);
+    }
+    junq_secure_zero(new_key, sizeof(new_key));
+    return JUNQ_OK;
+}
+
+static junq_status junq_service_circuit_data(
+    junq_service *service, const junq_node_id *src, const uint8_t *data,
+    size_t len, uint64_t now_ms)
+{
+    junq_circuit_data_header header;
+    const uint8_t *cipher = NULL;
+    size_t cipher_len = 0u;
+    junq_service_circuit *entry;
+    uint8_t plaintext[JUNQ_CELL_MAX_CIPHER];
+    uint8_t nonce[JUNQ_NONCE_SIZE];
+    size_t plaintext_len = sizeof(plaintext);
+    size_t inner_len;
+    junq_node_id next_hop;
+    uint8_t next_ttl;
+    junq_status status;
+
+    status = junq_circuit_data_parse(data, len, &header, &cipher,
+                                     &cipher_len);
+    if (status != JUNQ_OK) {
+        service->stats.circuit_drops++;
+        return status;
+    }
+    entry = junq_service_circuit_find(service, header.circuit_id, now_ms);
+    if (entry == NULL || header.ttl == 0u) {
+        service->stats.circuit_drops++;
+        return JUNQ_ERR_NOT_FOUND;
+    }
+    status = junq_circuit_data_nonce(header.circuit_id, header.seq, nonce);
+    if (status != JUNQ_OK) {
+        service->stats.circuit_drops++;
+        return status;
+    }
+    status = junq_aead_open(entry->key, nonce, data,
+                            JUNQ_CIRCUIT_DATA_COMMON, cipher, cipher_len,
+                            plaintext, &plaintext_len);
+    if (status != JUNQ_OK && entry->prev_until_ms >= now_ms) {
+        plaintext_len = sizeof(plaintext);
+        status = junq_aead_open(entry->prev_key, nonce, data,
+                                JUNQ_CIRCUIT_DATA_COMMON, cipher, cipher_len,
+                                plaintext, &plaintext_len);
+    }
+    if (status != JUNQ_OK) {
+        service->stats.circuit_drops++;
+        return status;
+    }
+    if (plaintext_len < JUNQ_CIRCUIT_DATA_LAYER_COMMON) {
+        junq_secure_zero(plaintext, sizeof(plaintext));
+        service->stats.circuit_drops++;
+        return JUNQ_ERR_INVALID;
+    }
+    memcpy(next_hop.bytes, plaintext, JUNQ_NODE_ID_SIZE);
+    next_ttl = plaintext[32];
+    inner_len = junq_service_rd16(plaintext + 33u);
+    if (JUNQ_CIRCUIT_DATA_LAYER_COMMON + inner_len > plaintext_len) {
+        junq_secure_zero(plaintext, sizeof(plaintext));
+        service->stats.circuit_drops++;
+        return JUNQ_ERR_INVALID;
+    }
+    if ((header.flags &
+         ~(JUNQ_CIRCUIT_DATA_FLAG_CLOSE | JUNQ_CIRCUIT_DATA_FLAG_REKEY)) !=
+            0u ||
+        ((header.flags & JUNQ_CIRCUIT_DATA_FLAG_CLOSE) != 0u &&
+         (header.flags & JUNQ_CIRCUIT_DATA_FLAG_REKEY) != 0u)) {
+        junq_secure_zero(plaintext, sizeof(plaintext));
+        service->stats.circuit_drops++;
+        return JUNQ_ERR_INVALID;
+    }
+    if ((header.flags & JUNQ_CIRCUIT_DATA_FLAG_REKEY) != 0u &&
+        junq_node_id_is_zero(&next_hop)) {
+        const uint8_t *ack_cell = NULL;
+        size_t ack_len = 0u;
+
+        if (header.ttl != 1u ||
+            junq_service_apply_rekey(service, entry,
+                                     plaintext + JUNQ_CIRCUIT_DATA_LAYER_COMMON,
+                                     inner_len, now_ms, &ack_cell,
+                                     &ack_len) != JUNQ_OK) {
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            service->stats.circuit_drops++;
+            return JUNQ_ERR_INVALID;
+        }
+        if (ack_cell != NULL && ack_len != 0u) {
+            status = junq_transport_send(service->transport, src,
+                                         JUNQ_CHANNEL_CELL, ack_cell,
+                                         ack_len);
+            if (status != JUNQ_OK) {
+                junq_secure_zero(plaintext, sizeof(plaintext));
+                service->stats.circuit_drops++;
+                return status;
+            }
+        }
+        service->stats.circuit_rekeys++;
+        junq_secure_zero(plaintext, sizeof(plaintext));
+        return JUNQ_OK;
+    }
+    if ((header.flags & JUNQ_CIRCUIT_DATA_FLAG_CLOSE) != 0u) {
+        memset(entry, 0, sizeof(*entry));
+        service->stats.circuit_closes++;
+        if (junq_node_id_is_zero(&next_hop)) {
+            if (header.ttl != 1u) {
+                junq_secure_zero(plaintext, sizeof(plaintext));
+                service->stats.circuit_drops++;
+                return JUNQ_ERR_TTL;
+            }
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            return JUNQ_OK;
+        }
+        if ((service->roles & JUNQ_ROLE_RELAY) == 0u ||
+            header.ttl <= 1u || next_ttl == 0u ||
+            next_ttl != (uint8_t)(header.ttl - 1u)) {
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            service->stats.circuit_drops++;
+            return JUNQ_ERR_TTL;
+        }
+        {
+            junq_circuit_data_header next_header;
+            junq_circuit_cell next_cell;
+
+            memset(&next_header, 0, sizeof(next_header));
+            next_header.flags = JUNQ_CIRCUIT_DATA_FLAG_CLOSE;
+            memcpy(next_header.circuit_id, header.circuit_id,
+                   JUNQ_CIRCUIT_ID_SIZE);
+            next_header.seq = header.seq + 1u;
+            next_header.ttl = next_ttl;
+            next_header.cell_size = header.cell_size;
+            status = junq_circuit_data_create(
+                &next_cell, header.cell_size, &next_header,
+                plaintext + JUNQ_CIRCUIT_DATA_LAYER_COMMON, inner_len);
+            if (status == JUNQ_OK) {
+                status = junq_transport_send(
+                    service->transport, &next_hop, JUNQ_CHANNEL_CIRCUIT,
+                    next_cell.bytes, next_cell.len);
+            }
+        }
+        junq_secure_zero(plaintext, sizeof(plaintext));
+        return status;
+    }
+
+    if (junq_node_id_is_zero(&next_hop)) {
+        if (header.ttl != 1u) {
+            junq_secure_zero(plaintext, sizeof(plaintext));
+            service->stats.circuit_drops++;
+            return JUNQ_ERR_TTL;
+        }
+        service->stats.circuit_cells++;
+        status = junq_service_deliver(
+            service, src, plaintext + JUNQ_CIRCUIT_DATA_LAYER_COMMON,
+            inner_len, now_ms);
+        junq_secure_zero(plaintext, sizeof(plaintext));
+        return status;
+    }
+    if ((service->roles & JUNQ_ROLE_RELAY) == 0u ||
+        header.ttl <= 1u || next_ttl == 0u ||
+        next_ttl != (uint8_t)(header.ttl - 1u)) {
+        junq_secure_zero(plaintext, sizeof(plaintext));
+        service->stats.circuit_drops++;
+        return JUNQ_ERR_TTL;
+    }
+    {
+        junq_circuit_data_header next_header;
+        junq_circuit_cell next_cell;
+
+        memset(&next_header, 0, sizeof(next_header));
+        next_header.flags = header.flags;
+        memcpy(next_header.circuit_id, header.circuit_id,
+               JUNQ_CIRCUIT_ID_SIZE);
+        next_header.seq = header.seq + 1u;
+        next_header.ttl = next_ttl;
+        next_header.cell_size = header.cell_size;
+        status = junq_circuit_data_create(
+            &next_cell, header.cell_size, &next_header,
+            plaintext + JUNQ_CIRCUIT_DATA_LAYER_COMMON, inner_len);
+        if (status == JUNQ_OK) {
+            status = junq_transport_send(
+                service->transport, &next_hop, JUNQ_CHANNEL_CIRCUIT,
+                next_cell.bytes, next_cell.len);
+        }
+    }
+    service->stats.circuit_cells++;
+    junq_secure_zero(plaintext, sizeof(plaintext));
+    if (status != JUNQ_OK) {
+        service->stats.circuit_drops++;
+    }
+    return status;
+}
+
+static junq_status junq_service_on_circuit(
+    junq_service *service, const junq_node_id *src, const uint8_t *data,
+    size_t len, uint64_t now_ms)
+{
+    if (data == NULL || len < 4u) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (data[0] == (uint8_t)JUNQ_CIRCUIT_SETUP_MAGIC0 &&
+        data[1] == (uint8_t)JUNQ_CIRCUIT_SETUP_MAGIC1 &&
+        data[2] == (uint8_t)JUNQ_CIRCUIT_SETUP_MAGIC2 &&
+        data[3] == (uint8_t)JUNQ_CIRCUIT_SETUP_MAGIC3) {
+        return junq_service_circuit_setup(service, src, data, len, now_ms);
+    }
+    if (data[0] == (uint8_t)JUNQ_CIRCUIT_DATA_MAGIC0 &&
+        data[1] == (uint8_t)JUNQ_CIRCUIT_DATA_MAGIC1 &&
+        data[2] == (uint8_t)JUNQ_CIRCUIT_DATA_MAGIC2 &&
+        data[3] == (uint8_t)JUNQ_CIRCUIT_DATA_MAGIC3) {
+        return junq_service_circuit_data(service, src, data, len, now_ms);
+    }
+    return JUNQ_ERR_INVALID;
+}
+
+static void junq_service_recv(void *ctx, const junq_node_id *src,
+                              uint32_t channel, const uint8_t *data,
+                              size_t len)
+{
+    junq_service *service = (junq_service *)ctx;
+    uint64_t now_ms = 0u;
+
+    if (service == NULL || src == NULL || data == NULL) {
+        return;
+    }
+    if (junq_service_now(service, &now_ms) != JUNQ_OK) {
+        now_ms = 0u;
+    }
+    if (channel == JUNQ_CHANNEL_CONTROL) {
+        if (len == JUNQ_DESCRIPTOR_SIZE && data[0] == 'J' &&
+            data[1] == 'D' && data[2] == 'S' && data[3] == '1') {
+            junq_service_descriptor descriptor;
+
+            if (junq_descriptor_verify(data, now_ms, &descriptor) ==
+                JUNQ_OK) {
+                int direct =
+                    junq_node_id_equal(src, &descriptor.node_id) ? 1 : 0;
+
+                if (junq_service_descriptor_allowed(service, &descriptor) &&
+                    junq_service_reputation_permits(
+                        service, &descriptor.node_id, now_ms, direct,
+                        descriptor.roles) &&
+                    (direct || service->allow_transitive_descriptors)) {
+                    junq_service_descriptor_store(service, &descriptor, data,
+                                                  now_ms, direct);
+                }
+            }
+            return;
+        }
+        if (len == JUNQ_CIRCUIT_ADMISSION_SIZE && data[0] == 'J' &&
+            data[1] == 'C' && data[2] == 'A' && data[3] == '2') {
+            (void)junq_service_verify_admission(service, src, data, len,
+                                                now_ms);
+            return;
+        }
+        if (len == JUNQ_CIRCUIT_READY_SIZE && data[0] == 'J' &&
+            data[1] == 'C' && data[2] == 'A' && data[3] == '1') {
+            uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE];
+            uint8_t status = 0u;
+
+            if (junq_circuit_ready_decode(data, len, circuit_id,
+                                          &status) == JUNQ_OK &&
+                service->on_circuit_ready != NULL) {
+                service->on_circuit_ready(service->ctx, src, circuit_id,
+                                          status);
+            }
+            return;
+        }
+        if (service->beacon != NULL) {
+            (void)junq_beacon_mix_entropy(service->beacon, data, len, now_ms);
+            (void)junq_beacon_on_message(service->beacon, src, data, len);
+        }
+        return;
+    }
+    if (channel == JUNQ_CHANNEL_CIRCUIT) {
+        if (service->beacon != NULL) {
+            (void)junq_beacon_mix_entropy_sampled(service->beacon, data, len,
+                                                  now_ms);
+        }
+        (void)junq_service_on_circuit(service, src, data, len, now_ms);
+        return;
+    }
+    if (channel != JUNQ_CHANNEL_CELL) {
+        return;
+    }
+    (void)junq_service_on_cell(service, src, data, len, now_ms);
+}
+
+junq_service *junq_service_new(const junq_service_config *config)
+{
+    junq_service *service;
+
+    if (config == NULL || config->identity == NULL ||
+        !junq_identity_is_complete(config->identity) ||
+        config->transport == NULL ||
+        (junq_roles_validate_client(config->roles) != JUNQ_OK &&
+         junq_roles_validate_service(config->roles) != JUNQ_OK) ||
+        (config->require_pow != 0 && config->beacon == NULL)) {
+        return NULL;
+    }
+    service = (junq_service *)calloc(1u, sizeof(*service));
+    if (service == NULL) {
+        return NULL;
+    }
+    service->identity = *config->identity;
+    service->transport = config->transport;
+    service->roles = config->roles;
+    service->beacon = config->beacon;
+    service->pow_params_id = config->pow_params_id;
+    service->require_pow = (config->require_pow != 0) ? 1 : 0;
+    service->allowed_cell_sizes = config->allowed_cell_sizes;
+    service->allowed_onion_kems = config->allowed_onion_kems;
+    service->trusted_entry = config->trusted_entry;
+    service->allow_transitive_descriptors =
+        (config->allow_transitive_descriptors != 0) ? 1 : 0;
+    if (config->peer_policy_count > JUNQ_SERVICE_MAX_PEER_POLICIES ||
+        (config->peer_policy_count != 0u && config->peer_policies == NULL)) {
+        junq_secure_zero(&service->identity, sizeof(service->identity));
+        free(service);
+        return NULL;
+    }
+    if (config->peer_policy_count != 0u) {
+        memcpy(service->peer_policies, config->peer_policies,
+               config->peer_policy_count * sizeof(config->peer_policies[0]));
+    }
+    service->peer_policy_count = config->peer_policy_count;
+    service->require_peer_policy =
+        (config->require_peer_policy != 0) ? 1 : 0;
+    service->tofu_trust = (config->tofu_trust != 0) ? 1 : 0;
+    service->trust_min_score = config->trust_min_score;
+    service->trust_initial_score =
+        (config->trust_initial_score != 0u)
+            ? config->trust_initial_score
+            : JUNQ_SERVICE_TRUST_INITIAL_DEFAULT;
+    service->trust_penalty = (config->trust_penalty != 0u)
+                                 ? config->trust_penalty
+                                 : JUNQ_SERVICE_TRUST_PENALTY_DEFAULT;
+    service->trust_pin_ttl_ms =
+        (config->trust_pin_ttl_ms != 0u)
+            ? config->trust_pin_ttl_ms
+            : JUNQ_SERVICE_TRUST_PIN_TTL_MS;
+    if (service->trusted_entry.enabled &&
+        (junq_node_id_is_zero(&service->trusted_entry.node_id) ||
+         service->trusted_entry.sign_pk_len !=
+             JUNQ_HYBRID_SIGN_PUBLIC_SIZE)) {
+        junq_secure_zero(&service->identity, sizeof(service->identity));
+        free(service);
+        return NULL;
+    }
+    service->clock = config->clock;
+    service->on_envelope = config->on_envelope;
+    service->on_circuit_ready = config->on_circuit_ready;
+    service->ctx = config->ctx;
+    junq_replay_init(&service->cell_replay, JUNQ_REPLAY_DEFAULT_TTL_MS);
+
+    if (junq_transport_set_recv(service->transport, junq_service_recv,
+                                service) != JUNQ_OK) {
+        junq_secure_zero(&service->identity, sizeof(service->identity));
+        free(service);
+        return NULL;
+    }
+    return service;
+}
+
+void junq_service_free(junq_service *service)
+{
+    if (service == NULL) {
+        return;
+    }
+    if (service->transport != NULL) {
+        (void)junq_transport_set_recv(service->transport, NULL, NULL);
+    }
+    junq_secure_zero(&service->identity, sizeof(service->identity));
+    free(service);
+}
+
+const junq_service_stats *junq_service_stats_get(const junq_service *service)
+{
+    return (service != NULL) ? &service->stats : NULL;
+}

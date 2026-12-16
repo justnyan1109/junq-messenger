@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "junq envelope (decoded view)",
+  "type": "object",
+  "required": [
+    "version", "type", "sender_id", "recipient_id",
+    "conversation_id", "message_id", "epoch", "payload", "signature"
+  ],
+  "properties": {
+    "version": {"type": "integer", "minimum": 1},
+    "type": {"enum": ["direct", "store", "fetch", "receipt"]},
+    "flags": {"type": "integer", "minimum": 0},
+    "sender_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "recipient_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "conversation_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "message_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "epoch": {"type": "integer", "minimum": 0},
+    "created_at_ms": {"type": "integer", "minimum": 0},
+    "expires_at_ms": {"type": "integer", "minimum": 0},
+    "payload": {"type": "string", "contentEncoding": "base64"},
+    "pow_nonce": {"type": "integer", "minimum": 0},
+    "signature": {"type": "string", "contentEncoding": "base64"}
+  }
+}

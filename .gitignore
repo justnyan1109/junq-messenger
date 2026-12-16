@@ -1,0 +1,13 @@
+build/
+build-*/
+*.exe
+*.obj
+*.o
+*.a
+*.lib
+*.pdb
+*.ilk
+*.dSYM/
+.cache/
+compile_commands.json
+fuzz/corpus/
