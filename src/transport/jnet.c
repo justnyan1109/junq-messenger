@@ -420,6 +420,8 @@ junq_transport *junq_transport_jnet_new(const junq_jnet_options *options)
     config.ctx = adapter;
     config.on_channel_message = junq_jnet_on_channel;
     config.bind_any = (options->bind_any != 0) ? 1u : 0u;
+    /* Keep route convergence snappy for interactive messenger sessions. */
+    config.announce_interval_ms = 1000;
     if (adapter->identity.pq_sig_alg == JNET_ALG_NONE) {
         config.kem_alg = JNET_ALG_KEM_X25519;
     }
