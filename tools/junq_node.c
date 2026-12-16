@@ -16,6 +16,9 @@
 typedef struct node_ctx {
     junq_identity self;
     junq_identity contact;
+    junq_service *service;
+    junq_transport *transport;
+    uint64_t now_ms;
     int have_contact;
     int print_envelope;
     const char *name;
@@ -79,6 +82,31 @@ static int parse_peer(const char *text, char *host, size_t host_cap,
     memcpy(host, text, host_len);
     host[host_len] = '\0';
     return parse_port(colon + 1, port);
+}
+
+static void on_beacon_broadcast(void *ctx, const uint8_t *data, size_t len)
+{
+    node_ctx *node = (node_ctx *)ctx;
+    junq_service_map_entry entries[64];
+    size_t count;
+    size_t i;
+
+    if (node == NULL || node->service == NULL || node->transport == NULL ||
+        data == NULL) {
+        return;
+    }
+    count = junq_service_map_snapshot(node->service, node->now_ms, entries,
+                                      64u);
+    if (count > 64u) {
+        count = 64u;
+    }
+    for (i = 0u; i < count; i++) {
+        if (entries[i].local) {
+            continue;
+        }
+        (void)junq_transport_send(node->transport, &entries[i].node_id,
+                                  JUNQ_CHANNEL_CONTROL, data, len);
+    }
 }
 
 static void on_envelope(void *ctx, const junq_node_id *prev_hop,
@@ -245,8 +273,10 @@ static int run_node(const char *dir, const char *passphrase, int listen,
     junq_transport *mesh_transport;
     junq_mesh *mesh = NULL;
     junq_service *service = NULL;
+    junq_beacon *beacon = NULL;
     junq_service_config service_config;
     junq_mesh_config mesh_config;
+    junq_beacon_config beacon_config;
     junq_jnet_options transport_options;
     junq_node_id bootstrap[MAX_PEERS];
     size_t bootstrap_count = 0u;
@@ -336,11 +366,29 @@ static int run_node(const char *dir, const char *passphrase, int listen,
         goto cleanup_mesh;
     }
 
+    {
+        const junq_node_id *self_id = junq_transport_local_id(transport);
+
+        if (self_id == NULL ||
+            junq_beacon_config_default(self_id, &beacon_config) != JUNQ_OK) {
+            fprintf(stderr, "cannot init beacon config\n");
+            goto cleanup_mesh;
+        }
+        beacon_config.identity = &junq_id;
+        beacon_config.epoch_ms = JUNQ_BEACON_DEFAULT_EPOCH_MS;
+        beacon = junq_beacon_new(&beacon_config, on_beacon_broadcast, &ctx);
+        if (beacon == NULL) {
+            fprintf(stderr, "cannot create beacon\n");
+            goto cleanup_mesh;
+        }
+    }
+
     memset(&service_config, 0, sizeof(service_config));
     service_config.identity = &junq_id;
     service_config.transport = mesh_transport;
     service_config.roles = JUNQ_ROLE_RELAY;
     service_config.require_pow = 0;
+    service_config.beacon = beacon;
     service_config.allow_transitive_descriptors = 1;
     service_config.tofu_trust = 1;
     service_config.tofu_transitive = 1;
@@ -354,7 +402,7 @@ static int run_node(const char *dir, const char *passphrase, int listen,
         if (colon == NULL ||
             (size_t)(colon - trusted_entry) != JUNQ_NODE_ID_HEX_SIZE) {
             fprintf(stderr, "bad --trusted-entry (want NODE_HEX:PUB_FILE)\n");
-            goto cleanup_mesh;
+            goto cleanup_beacon;
         }
         memcpy(node_hex, trusted_entry, JUNQ_NODE_ID_HEX_SIZE);
         node_hex[JUNQ_NODE_ID_HEX_SIZE] = '\0';
@@ -362,7 +410,7 @@ static int run_node(const char *dir, const char *passphrase, int listen,
                                   node_hex) != JUNQ_OK ||
             junq_identity_public_load(colon + 1, &pub) != JUNQ_OK) {
             fprintf(stderr, "bad --trusted-entry node or pub file\n");
-            goto cleanup_mesh;
+            goto cleanup_beacon;
         }
         service_config.trusted_entry.enabled = 1;
         memcpy(service_config.trusted_entry.sign_pk, pub.sign_pk,
@@ -373,8 +421,10 @@ static int run_node(const char *dir, const char *passphrase, int listen,
     service = junq_service_new(&service_config);
     if (service == NULL) {
         fprintf(stderr, "cannot create service\n");
-        goto cleanup_mesh;
+        goto cleanup_beacon;
     }
+    ctx.service = service;
+    ctx.transport = mesh_transport;
     junq_mesh_attach(mesh, service);
 
     {
@@ -396,6 +446,8 @@ static int run_node(const char *dir, const char *passphrase, int listen,
     signal(SIGTERM, on_signal);
     {
         uint64_t last_stats_ms = 0u;
+        uint64_t last_beacon_epoch = 0u;
+        int have_beacon_epoch = 0;
 
         while (!stop_requested) {
             uint64_t now_ms = 0u;
@@ -404,7 +456,24 @@ static int run_node(const char *dir, const char *passphrase, int listen,
             if (junq_clock_now_ms(&clock, &now_ms) != JUNQ_OK) {
                 break;
             }
+            ctx.now_ms = now_ms;
             (void)junq_transport_poll(mesh_transport, now_ms, 64u);
+            (void)junq_beacon_tick(beacon, now_ms);
+            {
+                uint64_t epoch = 0u;
+                uint8_t seed[JUNQ_BEACON_SEED_SIZE];
+                int fallback = 0;
+
+                if (junq_beacon_latest_seed(beacon, &epoch, seed, &fallback) ==
+                        JUNQ_OK &&
+                    (!have_beacon_epoch || epoch != last_beacon_epoch)) {
+                    have_beacon_epoch = 1;
+                    last_beacon_epoch = epoch;
+                    printf("[system] beacon epoch=%llu seed_ready fallback=%d\n",
+                           (unsigned long long)epoch, fallback);
+                    fflush(stdout);
+                }
+            }
             stats = junq_service_stats_get(service);
             if (stats != NULL &&
                 now_ms >= last_stats_ms + 30000u) {
@@ -461,6 +530,8 @@ static int run_node(const char *dir, const char *passphrase, int listen,
 
 cleanup_service:
     junq_service_free(service);
+cleanup_beacon:
+    junq_beacon_free(beacon);
 cleanup_mesh:
     junq_mesh_free(mesh);
 cleanup_transport:

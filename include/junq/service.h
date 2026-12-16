@@ -42,6 +42,7 @@ typedef struct junq_service_stats {
     uint64_t descriptors;
     uint64_t map_requests;
     uint64_t map_served;
+    uint64_t map_pow_rejected;
     uint64_t trust_pins;
     uint64_t trust_penalties;
     uint64_t trust_revocations;
@@ -99,6 +100,12 @@ typedef struct junq_service_config {
     junq_beacon *beacon;           /* borrowed, optional */
     uint8_t pow_params_id;
     int require_pow;
+    /*
+     * Anti-Sybil PoW for map-snapshot control requests. params_id 0 selects
+     * JUNQ_POW_PARAMS_CONTROL; difficulty 0 selects 4 leading zero bits.
+     */
+    uint8_t control_pow_params_id;
+    uint8_t control_pow_difficulty;
     /*
      * Optional whitelists. Zero means "all supported". Cell-size bits:
      * 1=4096, 2=8192, 4=16384. KEM bits: 1<<alg.
@@ -232,6 +239,16 @@ junq_status junq_service_forward_descriptors(junq_service *service,
  */
 junq_status junq_service_request_map(junq_service *service,
                                      const junq_node_id *dst);
+
+/*
+ * Same map snapshot request, protected by an anti-Sybil Argon2id ticket
+ * bound to the current finalized beacon seed, scope CONTROL and
+ * (requester_id, responder_id). Requires service->beacon with a finalized
+ * seed; the responder verifies against its own beacon and configured
+ * control_pow_* parameters before sending descriptors.
+ */
+junq_status junq_service_request_map_pow(junq_service *service,
+                                         const junq_node_id *dst);
 
 /* Returns the current dynamic trust score for a peer, if any. */
 junq_status junq_service_reputation_get(

@@ -25,6 +25,9 @@
 #define JUNQ_SERVICE_FORWARD_DELAY_MIN_MS 1000u
 #define JUNQ_SERVICE_FORWARD_DELAY_MAX_MS 3000u
 #define JUNQ_SERVICE_DELAY_QUEUE 64u
+#define JUNQ_SERVICE_DEFAULT_CONTROL_POW_DIFFICULTY 4u
+#define JUNQ_SERVICE_MAP_POW_SIZE \
+    (4u + 1u + 1u + 8u + JUNQ_POW_ANTISYBIL_NONCE_SIZE + JUNQ_HASH_SIZE)
 
 typedef struct junq_service_circuit {
     uint8_t id[JUNQ_CIRCUIT_ID_SIZE];
@@ -96,6 +99,8 @@ struct junq_service {
     junq_beacon *beacon;
     uint8_t pow_params_id;
     int require_pow;
+    uint8_t control_pow_params_id;
+    uint8_t control_pow_difficulty;
     uint32_t allowed_cell_sizes;
     uint32_t allowed_onion_kems;
     junq_service_trusted_entry trusted_entry;
@@ -1462,6 +1467,45 @@ junq_status junq_service_forward_descriptors(junq_service *service,
     return JUNQ_OK;
 }
 
+static void junq_service_wr64(uint8_t *out, uint64_t value)
+{
+    out[0] = (uint8_t)(value >> 56);
+    out[1] = (uint8_t)(value >> 48);
+    out[2] = (uint8_t)(value >> 40);
+    out[3] = (uint8_t)(value >> 32);
+    out[4] = (uint8_t)(value >> 24);
+    out[5] = (uint8_t)(value >> 16);
+    out[6] = (uint8_t)(value >> 8);
+    out[7] = (uint8_t)value;
+}
+
+static uint64_t junq_service_rd64(const uint8_t *in)
+{
+    return ((uint64_t)in[0] << 56) | ((uint64_t)in[1] << 48) |
+           ((uint64_t)in[2] << 40) | ((uint64_t)in[3] << 32) |
+           ((uint64_t)in[4] << 24) | ((uint64_t)in[5] << 16) |
+           ((uint64_t)in[6] << 8) | (uint64_t)in[7];
+}
+
+static junq_status junq_service_map_subject(const junq_node_id *requester,
+                                            const junq_node_id *responder,
+                                            uint8_t out[JUNQ_HASH_SIZE])
+{
+    static const uint8_t domain[] = "junq-map-request-v1";
+    uint8_t input[sizeof(domain) - 1u + 2u * JUNQ_NODE_ID_SIZE];
+    size_t pos = 0u;
+
+    if (requester == NULL || responder == NULL || out == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    memcpy(input + pos, domain, sizeof(domain) - 1u);
+    pos += sizeof(domain) - 1u;
+    memcpy(input + pos, requester->bytes, JUNQ_NODE_ID_SIZE);
+    pos += JUNQ_NODE_ID_SIZE;
+    memcpy(input + pos, responder->bytes, JUNQ_NODE_ID_SIZE);
+    return junq_sha256(input, sizeof(input), out);
+}
+
 junq_status junq_service_request_map(junq_service *service,
                                      const junq_node_id *dst)
 {
@@ -1472,6 +1516,61 @@ junq_status junq_service_request_map(junq_service *service,
     }
     return junq_transport_send(service->transport, dst, JUNQ_CHANNEL_CONTROL,
                                request, sizeof(request));
+}
+
+junq_status junq_service_request_map_pow(junq_service *service,
+                                         const junq_node_id *dst)
+{
+    const junq_node_id *local_id;
+    uint8_t seed[JUNQ_BEACON_SEED_SIZE];
+    uint8_t subject[JUNQ_HASH_SIZE];
+    uint8_t nonce[JUNQ_POW_ANTISYBIL_NONCE_SIZE];
+    uint8_t ticket[JUNQ_HASH_SIZE];
+    uint8_t message[JUNQ_SERVICE_MAP_POW_SIZE];
+    uint64_t epoch = 0u;
+    int fallback = 0;
+    junq_status status;
+
+    if (service == NULL || dst == NULL || junq_node_id_is_zero(dst) ||
+        service->beacon == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    local_id = junq_transport_local_id(service->transport);
+    if (local_id == NULL) {
+        return JUNQ_ERR_STATE;
+    }
+    status = junq_beacon_latest_seed(service->beacon, &epoch, seed,
+                                     &fallback);
+    if (status != JUNQ_OK || fallback != 0) {
+        return (status == JUNQ_OK) ? JUNQ_ERR_STATE : status;
+    }
+    status = junq_service_map_subject(local_id, dst, subject);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    status = junq_random(nonce, sizeof(nonce));
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    status = junq_pow_antisysbil_mint(service->control_pow_params_id,
+                                      JUNQ_POW_SCOPE_CONTROL, seed, subject,
+                                      service->control_pow_difficulty, nonce,
+                                      ticket);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    memset(message, 0, sizeof(message));
+    message[0] = 'J';
+    message[1] = 'M';
+    message[2] = 'P';
+    message[3] = '2';
+    message[4] = service->control_pow_params_id;
+    message[5] = service->control_pow_difficulty;
+    junq_service_wr64(message + 6u, epoch);
+    memcpy(message + 14u, nonce, sizeof(nonce));
+    memcpy(message + 14u + sizeof(nonce), ticket, sizeof(ticket));
+    return junq_transport_send(service->transport, dst, JUNQ_CHANNEL_CONTROL,
+                               message, sizeof(message));
 }
 
 junq_status junq_service_publish_descriptor(junq_service *service,
@@ -2068,6 +2167,66 @@ static void junq_service_recv(void *ctx, const junq_node_id *src,
             service->stats.map_served++;
             return;
         }
+        if (len == JUNQ_SERVICE_MAP_POW_SIZE && data[0] == 'J' &&
+            data[1] == 'M' && data[2] == 'P' && data[3] == '2') {
+            const junq_node_id *local_id;
+            uint8_t subject[JUNQ_HASH_SIZE];
+            uint8_t seed[JUNQ_BEACON_SEED_SIZE];
+            uint8_t latest_seed[JUNQ_BEACON_SEED_SIZE];
+            uint64_t epoch;
+            uint64_t latest_epoch = 0u;
+            uint8_t params_id = data[4];
+            uint8_t difficulty = data[5];
+            int fallback = 0;
+            junq_status status;
+
+            service->stats.map_requests++;
+            if (junq_service_pow_blocked(service, src, now_ms)) {
+                service->stats.pow_rate_limited++;
+                service->stats.map_pow_rejected++;
+                return;
+            }
+            local_id = junq_transport_local_id(service->transport);
+            epoch = junq_service_rd64(data + 6u);
+            if (service->beacon == NULL || local_id == NULL ||
+                params_id != service->control_pow_params_id ||
+                difficulty < service->control_pow_difficulty ||
+                difficulty > JUNQ_POW_ANTISYBIL_MAX_BITS ||
+                junq_service_map_subject(src, local_id, subject) != JUNQ_OK) {
+                service->stats.map_pow_rejected++;
+                junq_service_pow_note_fail(service, src, now_ms);
+                return;
+            }
+            status = junq_beacon_latest_seed(service->beacon, &latest_epoch,
+                                             latest_seed, &fallback);
+            if (status != JUNQ_OK || fallback != 0 ||
+                !junq_pow_epoch_allowed(latest_epoch, epoch)) {
+                service->stats.map_pow_rejected++;
+                junq_service_pow_note_fail(service, src, now_ms);
+                return;
+            }
+            if (epoch == latest_epoch) {
+                memcpy(seed, latest_seed, sizeof(seed));
+                status = JUNQ_OK;
+            } else {
+                status = junq_beacon_seed_for_epoch(service->beacon, epoch,
+                                                    seed, &fallback);
+            }
+            if (status != JUNQ_OK || fallback != 0 ||
+                junq_pow_antisysbil_verify(
+                    params_id, JUNQ_POW_SCOPE_CONTROL, seed, subject,
+                    difficulty, data + 14u,
+                    data + 14u + JUNQ_POW_ANTISYBIL_NONCE_SIZE) != JUNQ_OK) {
+                service->stats.map_pow_rejected++;
+                junq_service_pow_note_fail(service, src, now_ms);
+                return;
+            }
+            junq_service_pow_note_ok(service, src);
+            (void)junq_service_publish_descriptor(service, src, now_ms);
+            (void)junq_service_forward_descriptors(service, src, now_ms);
+            service->stats.map_served++;
+            return;
+        }
         if (len == JUNQ_CIRCUIT_ADMISSION_SIZE && data[0] == 'J' &&
             data[1] == 'C' && data[2] == 'A' && data[3] == '2') {
             (void)junq_service_verify_admission(service, src, data, len,
@@ -2117,6 +2276,9 @@ junq_service *junq_service_new(const junq_service_config *config)
         (junq_roles_validate_client(config->roles) != JUNQ_OK &&
          junq_roles_validate_service(config->roles) != JUNQ_OK) ||
         (config->require_pow != 0 && config->beacon == NULL) ||
+        (config->control_pow_params_id != 0u &&
+         junq_pow_params_get(config->control_pow_params_id) == NULL) ||
+        config->control_pow_difficulty > JUNQ_POW_ANTISYBIL_MAX_BITS ||
         (config->disable_forward_delay == 0 &&
          (config->forward_delay_min_ms != 0u ||
           config->forward_delay_max_ms != 0u) &&
@@ -2135,6 +2297,14 @@ junq_service *junq_service_new(const junq_service_config *config)
     service->beacon = config->beacon;
     service->pow_params_id = config->pow_params_id;
     service->require_pow = (config->require_pow != 0) ? 1 : 0;
+    service->control_pow_params_id =
+        config->control_pow_params_id != 0u
+            ? config->control_pow_params_id
+            : JUNQ_POW_PARAMS_CONTROL;
+    service->control_pow_difficulty =
+        config->control_pow_difficulty != 0u
+            ? config->control_pow_difficulty
+            : JUNQ_SERVICE_DEFAULT_CONTROL_POW_DIFFICULTY;
     service->allowed_cell_sizes = config->allowed_cell_sizes;
     service->allowed_onion_kems = config->allowed_onion_kems;
     service->trusted_entry = config->trusted_entry;
