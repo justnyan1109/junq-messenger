@@ -7,13 +7,19 @@
 `third_party/jnet` закреплён как submodule на `v0.3.4`. Старый проект не
 изменяется.
 
-Проект собирается с `-Werror`, `ctest` — 24/24 зелёный локально и на
-riscv64 Orange Pi. На VPS Debian 12 с OpenSSL 3.3 для PQ-примитивов нужна
-сборка jnet с `-DJNET_CRYPTO_LIBOQS=ON`. Выполнен live-тест jnet между
-ноутбуком и Orange Pi: 2-хоповый circuit через два relay, сообщение
-доставлено и расшифровано финальной нодой. Системные часы переведены на
-wall-clock Unix ms, чтобы descriptor/beacon timestamps сходились между
-хостами (нужна NTP-синхронизация). Для текущего jnet
+Проект собирается с `-Werror`, `ctest` — 24/24 зелёный на ноутбуке
+(x86_64 Ubuntu 26.04), riscv64 Orange Pi и VPS Debian (с OpenSSL 3.5.10
+из `/opt/openssl`). На VPS системный OpenSSL 3.3 без PQ, поэтому сборка
+идёт с `-DOPENSSL_ROOT_DIR=/opt/openssl` и runtime
+`LD_LIBRARY_PATH=/opt/openssl/lib` (либо статический rpath). Выполнены
+live-тесты jnet:
+- ноутбук ↔ Orange Pi: 2-хоповый circuit, сообщение доставлено;
+- ноутбук → Orange Pi → VPS: 3-хоповый circuit через все три хоста,
+  сообщение доставлено и расшифровано финальной нодой VPS.
+Mesh теперь динамически находит сервисные ноды через transport map
+(descriptor sync идёт и к ещё не подтверждённым кандидатам, а постоянный
+трафик — только к подтверждённым сервисным пирам). Системные часы переведены
+на wall-clock Unix ms, нужна NTP-синхронизация. Для текущего jnet
 добавлен `announce_interval_ms = 1000` в jnet-адаптер, чтобы многошаговые
 маршруты сходились за секунды, а не за 30 с.
 

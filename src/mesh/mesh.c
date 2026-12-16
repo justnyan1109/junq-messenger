@@ -15,7 +15,8 @@
 typedef struct junq_mesh_peer {
     int used;
     int bootstrap;
-    int active;
+    int active;    /* confirmed service peer: constant traffic applies */
+    int reachable; /* seen in service map, bootstrap or transport map */
     junq_node_id node_id;
     size_t queue_head;
     size_t queue_count;
@@ -188,7 +189,7 @@ static junq_status junq_mesh_transport_send_impl(junq_mesh *mesh,
             return JUNQ_ERR_LIMIT;
         }
         peer = junq_mesh_peer_find(mesh, dst);
-        if (peer != NULL) {
+        if (peer != NULL && peer->active) {
             size_t tail;
 
             if (peer->queue_count >= JUNQ_MESH_MAX_QUEUE) {
@@ -224,6 +225,7 @@ static void junq_mesh_refresh_peers(junq_mesh *mesh, uint64_t now_ms)
 
     for (i = 0u; i < JUNQ_MESH_MAX_PEERS; i++) {
         if (mesh->peers[i].used) {
+            mesh->peers[i].reachable = mesh->peers[i].bootstrap ? 1 : 0;
             mesh->peers[i].active = mesh->peers[i].bootstrap ? 1 : 0;
         }
     }
@@ -247,7 +249,42 @@ static void junq_mesh_refresh_peers(junq_mesh *mesh, uint64_t now_ms)
         }
         peer = junq_mesh_peer_add(mesh, &entries[i].node_id, 0);
         if (peer != NULL) {
+            peer->reachable = 1;
             peer->active = 1;
+        }
+    }
+    /*
+     * Also seed/refresh discovery peers from the underlying transport map so
+     * quiet nodes with no service-map entries yet are found over jnet's own
+     * route announcements. Peers with unknown transport flags are only
+     * descriptor-sync candidates until a signed service descriptor confirms
+     * them; clients are skipped when flags identify them as client-only.
+     */
+    {
+        junq_map_entry transport_entries[JUNQ_MAX_PEERS];
+        size_t transport_count = junq_transport_map_snapshot(
+            mesh->underlying, transport_entries, JUNQ_MAX_PEERS);
+
+        for (i = 0u; i < transport_count; i++) {
+            junq_mesh_peer *peer;
+
+            if (local_id != NULL &&
+                junq_node_id_equal(&transport_entries[i].node_id,
+                                   local_id)) {
+                continue;
+            }
+            if (transport_entries[i].flags != 0u &&
+                !junq_mesh_service_role(transport_entries[i].flags)) {
+                continue;
+            }
+            peer = junq_mesh_peer_add(mesh, &transport_entries[i].node_id,
+                                      0);
+            if (peer != NULL) {
+                peer->reachable = 1;
+                if (peer->bootstrap) {
+                    peer->active = 1;
+                }
+            }
         }
     }
 }
@@ -263,10 +300,12 @@ static void junq_mesh_sync_descriptors(junq_mesh *mesh, uint64_t now_ms)
     for (i = 0u; i < JUNQ_MESH_MAX_PEERS; i++) {
         junq_mesh_peer *peer = &mesh->peers[i];
 
-        if (!peer->used || !peer->active) {
+        if (!peer->used || !peer->reachable) {
             continue;
         }
-        active++;
+        if (peer->active) {
+            active++;
+        }
         (void)junq_service_publish_descriptor(mesh->service, &peer->node_id,
                                               now_ms);
         (void)junq_service_forward_descriptors(mesh->service, &peer->node_id,

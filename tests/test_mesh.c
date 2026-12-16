@@ -89,8 +89,10 @@ static int test_full_map(void)
     }
     for (i = 0u; i < N; i++) {
         JUNQ_TEST_CHECK_EQ(junq_identity_generate(&identities[i]), JUNQ_OK);
-        raw[i] = junq_loopback_transport_new(net, &ids[i], roles);
-        JUNQ_TEST_CHECK(raw[i] != NULL);
+        if (i < 3u) {
+            raw[i] = junq_loopback_transport_new(net, &ids[i], roles);
+            JUNQ_TEST_CHECK(raw[i] != NULL);
+        }
     }
     for (i = 0u; i < 3u; i++) {
         junq_node_id peers[2];
@@ -148,6 +150,8 @@ static int test_full_map(void)
         junq_service_config service_config;
 
         peers[0] = ids[0];
+        raw[3] = junq_loopback_transport_new(net, &ids[3], roles);
+        JUNQ_TEST_CHECK(raw[3] != NULL);
         memset(&mesh_config, 0, sizeof(mesh_config));
         mesh_config.transport = raw[3];
         mesh_config.bootstrap_peers = peers;
