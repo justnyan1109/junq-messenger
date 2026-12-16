@@ -828,6 +828,100 @@ static const junq_service_descriptor *junq_service_descriptor_find(
     return (entry != NULL) ? &entry->descriptor : NULL;
 }
 
+junq_status junq_service_select_route(
+    const junq_service *service, const junq_policy *policy,
+    uint64_t now_ms, const junq_node_id *exclude, size_t exclude_count,
+    junq_onion_route *out_route)
+{
+    typedef struct junq_route_candidate {
+        junq_node_id node_id;
+        uint8_t kem_pk[JUNQ_HYBRID_KEM_PUBLIC_SIZE];
+        size_t kem_pk_len;
+    } junq_route_candidate;
+    junq_service_map_entry entries[JUNQ_SERVICE_MAX_DESCRIPTORS];
+    junq_route_candidate candidates[JUNQ_SERVICE_MAX_DESCRIPTORS];
+    const junq_node_id *local_id = NULL;
+    size_t count;
+    size_t eligible = 0u;
+    size_t i;
+    size_t j;
+
+    if (service == NULL || policy == NULL || out_route == NULL ||
+        (exclude_count != 0u && exclude == NULL) ||
+        junq_policy_validate(policy) != JUNQ_OK ||
+        policy->hop_count == 0u ||
+        policy->hop_count > JUNQ_ONION_MAX_HOPS) {
+        return JUNQ_ERR_INVALID;
+    }
+    local_id = junq_transport_local_id(service->transport);
+    count = junq_service_map_snapshot(service, now_ms, entries,
+                                      JUNQ_SERVICE_MAX_DESCRIPTORS);
+    if (count > JUNQ_SERVICE_MAX_DESCRIPTORS) {
+        count = JUNQ_SERVICE_MAX_DESCRIPTORS;
+    }
+    for (i = 0u; i < count; i++) {
+        junq_service_descriptor descriptor;
+        uint8_t kem_pk[JUNQ_HYBRID_KEM_PUBLIC_SIZE];
+        size_t kem_pk_len = 0u;
+        int skip = 0;
+
+        if (entries[i].local ||
+            (local_id != NULL &&
+             junq_node_id_equal(&entries[i].node_id, local_id)) ||
+            (entries[i].roles & JUNQ_ROLE_RELAY) == 0u) {
+            continue;
+        }
+        for (j = 0u; j < exclude_count; j++) {
+            if (junq_node_id_equal(&entries[i].node_id, &exclude[j])) {
+                skip = 1;
+                break;
+            }
+        }
+        if (skip) {
+            continue;
+        }
+        if (junq_service_descriptor_get(service, &entries[i].node_id, now_ms,
+                                        &descriptor) != JUNQ_OK ||
+            junq_descriptor_kem_pk_for(&descriptor, policy->onion_kem,
+                                       kem_pk, sizeof(kem_pk),
+                                       &kem_pk_len) != JUNQ_OK ||
+            kem_pk_len > sizeof(candidates[0].kem_pk)) {
+            continue;
+        }
+        candidates[eligible].node_id = entries[i].node_id;
+        memcpy(candidates[eligible].kem_pk, kem_pk, kem_pk_len);
+        candidates[eligible].kem_pk_len = kem_pk_len;
+        eligible++;
+    }
+    if (eligible < policy->hop_count) {
+        return JUNQ_ERR_NO_ROUTE;
+    }
+    for (i = eligible; i > 1u; i--) {
+        uint32_t value = 0u;
+        uint8_t bytes[4];
+        junq_route_candidate swap;
+
+        if (junq_random(bytes, sizeof(bytes)) != JUNQ_OK) {
+            return JUNQ_ERR_CRYPTO;
+        }
+        value = ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) |
+                ((uint32_t)bytes[2] << 8) | (uint32_t)bytes[3];
+        j = (size_t)(value % (uint32_t)i);
+        swap = candidates[i - 1u];
+        candidates[i - 1u] = candidates[j];
+        candidates[j] = swap;
+    }
+    memset(out_route, 0, sizeof(*out_route));
+    out_route->hop_count = policy->hop_count;
+    for (i = 0u; i < policy->hop_count; i++) {
+        out_route->hops[i].node_id = candidates[i].node_id;
+        memcpy(out_route->hops[i].kem_pk, candidates[i].kem_pk,
+               candidates[i].kem_pk_len);
+        out_route->hops[i].kem_pk_len = candidates[i].kem_pk_len;
+    }
+    return JUNQ_OK;
+}
+
 junq_status junq_service_descriptor_get_ex(
     const junq_service *service, const junq_node_id *node_id,
     uint64_t now_ms, junq_service_descriptor *out, int *out_direct)
@@ -1621,10 +1715,24 @@ static junq_status junq_service_circuit_setup(
     status = junq_service_issue_admission(service, &next_hop,
                                           header.circuit_id, now_ms);
     if (status == JUNQ_OK) {
-        status = junq_service_forward(service, &next_hop,
-                                      JUNQ_CHANNEL_CIRCUIT,
-                                      plaintext + inner_off, inner_len,
-                                      now_ms);
+        junq_circuit_setup_header inner_header;
+        const uint8_t *inner_cipher = NULL;
+        size_t inner_cipher_len = 0u;
+        junq_circuit_cell padded;
+
+        status = junq_circuit_setup_parse(plaintext + inner_off, inner_len,
+                                          &inner_header, &inner_cipher,
+                                          &inner_cipher_len);
+        if (status == JUNQ_OK) {
+            status = junq_circuit_setup_create(
+                &padded, header.cell_size, &inner_header, inner_cipher,
+                inner_cipher_len);
+        }
+        if (status == JUNQ_OK) {
+            status = junq_service_forward(service, &next_hop,
+                                          JUNQ_CHANNEL_CIRCUIT, padded.bytes,
+                                          padded.len, now_ms);
+        }
     }
     junq_secure_zero(plaintext, sizeof(plaintext));
     if (status != JUNQ_OK) {

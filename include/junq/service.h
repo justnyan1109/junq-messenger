@@ -8,6 +8,7 @@
 #include "junq/clock.h"
 #include "junq/descriptor.h"
 #include "junq/identity.h"
+#include "junq/onion.h"
 #include "junq/replay.h"
 #include "junq/roles.h"
 #include "junq/transport.h"
@@ -195,6 +196,18 @@ typedef struct junq_service_map_entry {
 
 size_t junq_service_map_snapshot(const junq_service *service, uint64_t now_ms,
                                  junq_service_map_entry *out, size_t max);
+
+/*
+ * Selects policy->hop_count distinct relay-capable service nodes from the
+ * live full map (never the local node, never duplicates, and skipping
+ * exclude entries), shuffles the candidates with CSPRNG and fills
+ * out_route with node ids and onion KEM public keys for policy->onion_kem.
+ * Returns JUNQ_ERR_NO_ROUTE when fewer than hop_count eligible relays exist.
+ */
+junq_status junq_service_select_route(
+    const junq_service *service, const junq_policy *policy,
+    uint64_t now_ms, const junq_node_id *exclude, size_t exclude_count,
+    junq_onion_route *out_route);
 
 /* Same, plus direct=1 for a directly received descriptor. */
 junq_status junq_service_descriptor_get_ex(

@@ -248,6 +248,64 @@ static int test_full_map(void)
             }
             JUNQ_TEST_CHECK(
                 junq_service_stats_get(services[0])->map_requests >= 1u);
+
+            /* Route selection uses the full map: distinct remote relays with
+             * usable onion keys, and respects exclusions. */
+            {
+                junq_policy policy;
+                junq_onion_route selected;
+                junq_node_id excluded[3];
+                size_t h;
+                size_t k;
+
+                junq_policy_default(&policy);
+                policy.hop_count = 2u;
+                JUNQ_TEST_CHECK_EQ(
+                    junq_service_select_route(client_service, &policy, 5000u,
+                                              NULL, 0u, &selected),
+                    JUNQ_OK);
+                JUNQ_TEST_CHECK_EQ(selected.hop_count, 2u);
+                for (h = 0u; h < selected.hop_count; h++) {
+                    size_t source = N;
+                    size_t pk_len = 0u;
+                    const uint8_t *pk;
+
+                    JUNQ_TEST_CHECK(!junq_node_id_equal(
+                        &selected.hops[h].node_id, &client_id));
+                    JUNQ_TEST_CHECK_EQ(
+                        selected.hops[h].kem_pk_len,
+                        junq_kem_public_size(policy.onion_kem));
+                    for (k = 0u; k < N; k++) {
+                        if (junq_node_id_equal(&selected.hops[h].node_id,
+                                               &ids[k])) {
+                            source = k;
+                        }
+                    }
+                    JUNQ_TEST_CHECK(source < N);
+                    if (source < N) {
+                        pk = junq_identity_kem_pk_for(
+                            &identities[source], policy.onion_kem, &pk_len);
+                        JUNQ_TEST_CHECK(pk != NULL);
+                        JUNQ_TEST_CHECK(
+                            memcmp(selected.hops[h].kem_pk, pk, pk_len) == 0);
+                    }
+                }
+                JUNQ_TEST_CHECK(
+                    !junq_node_id_equal(&selected.hops[0].node_id,
+                                        &selected.hops[1].node_id));
+
+                excluded[0] = ids[0];
+                excluded[1] = ids[1];
+                excluded[2] = ids[2];
+                JUNQ_TEST_CHECK_EQ(
+                    junq_service_select_route(client_service, &policy, 5000u,
+                                              excluded, 3u, &selected),
+                    JUNQ_ERR_NO_ROUTE);
+                JUNQ_TEST_CHECK_EQ(
+                    junq_service_select_route(client_service, NULL, 5000u,
+                                              NULL, 0u, &selected),
+                    JUNQ_ERR_INVALID);
+            }
         }
         junq_service_free(client_service);
         junq_transport_destroy(client_transport);
@@ -382,6 +440,21 @@ static int test_constant_mesh_traffic(void)
     }
     JUNQ_TEST_CHECK_EQ(junq_mesh_stats_get(mesh[0])->real_sent, 1u);
     JUNQ_TEST_CHECK_EQ(junq_mesh_stats_get(mesh[0])->cover_sent, 7u);
+
+    /* Circuit-channel cells use the same mixing queue and scheduled slots. */
+    JUNQ_TEST_CHECK_EQ(junq_transport_send(wrappers[0], &ids[1],
+                                           JUNQ_CHANNEL_CIRCUIT, dummy,
+                                           sizeof(dummy)),
+                       JUNQ_OK);
+    JUNQ_TEST_CHECK_EQ(junq_mesh_stats_get(mesh[0])->real_sent, 1u);
+    pump(wrappers, N, &manual, 3000u, 2u);
+    for (i = 0u; i < N; i++) {
+        const junq_mesh_stats *stats = junq_mesh_stats_get(mesh[i]);
+
+        JUNQ_TEST_CHECK_EQ(stats->cells_sent, 12u);
+    }
+    JUNQ_TEST_CHECK_EQ(junq_mesh_stats_get(mesh[0])->real_sent, 2u);
+    JUNQ_TEST_CHECK_EQ(junq_mesh_stats_get(mesh[0])->cover_sent, 10u);
 
     for (i = 0u; i < N; i++) {
         if (services[i] != NULL) {

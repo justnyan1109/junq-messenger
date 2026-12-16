@@ -24,6 +24,12 @@ gossip-наполнения карты. Добавлена per-hop случай�
 `forward_delay_min_ms/max_ms/disable_forward_delay`); для 3-хопового
 маршрута суммарно 3–9 с, таймаут CIRCUIT_READY увеличен до 25 с.
 
+Этап 3 (базовая версия): `junq_service_select_route()` выбирает случайный
+маршрут из live-карты (distinct relay-ноды, не local, с исключениями и
+onion KEM ключами из descriptor); mesh-обёртка ставит в очередь смешивания
+не только `CELL`, но и `CIRCUIT`-ячейки, а setup-ячейки паддятся до
+фиксированного `cell_size` на каждом хопе.
+
 Этап 2 (базовая версия): beacon-сообщения `JBS2` commit/reveal подписаны
 hybrid Ed25519+ML-DSA-65 с pinning ключа участника; раунд без кворума не
 финализируется (предсказуемый fallback удалён), добавлена публичная

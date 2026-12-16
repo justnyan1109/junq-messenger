@@ -53,6 +53,11 @@ junq_status junq_descriptor_verify(
     const uint8_t data[JUNQ_DESCRIPTOR_SIZE], uint64_t now_ms,
     junq_service_descriptor *out);
 
+/* Extracts the onion KEM public key view for a descriptor. */
+junq_status junq_descriptor_kem_pk_for(
+    const junq_service_descriptor *descriptor, junq_kem_alg alg,
+    uint8_t *out, size_t out_cap, size_t *out_len);
+
 #ifdef __cplusplus
 }
 #endif

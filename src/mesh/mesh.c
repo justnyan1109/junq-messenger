@@ -19,6 +19,7 @@ typedef struct junq_mesh_peer {
     junq_node_id node_id;
     size_t queue_head;
     size_t queue_count;
+    uint32_t queue_channel[JUNQ_MESH_MAX_QUEUE];
     size_t queue_len[JUNQ_MESH_MAX_QUEUE];
     uint8_t queue_data[JUNQ_MESH_MAX_QUEUE][JUNQ_MESH_MAX_CELL_SIZE];
 } junq_mesh_peer;
@@ -181,7 +182,8 @@ static junq_status junq_mesh_transport_send_impl(junq_mesh *mesh,
     if (len != 0u && data == NULL) {
         return JUNQ_ERR_INVALID;
     }
-    if (channel == JUNQ_CHANNEL_CELL) {
+    if (channel == JUNQ_CHANNEL_CELL ||
+        channel == JUNQ_CHANNEL_CIRCUIT) {
         if (len > JUNQ_MESH_MAX_CELL_SIZE) {
             return JUNQ_ERR_LIMIT;
         }
@@ -196,6 +198,7 @@ static junq_status junq_mesh_transport_send_impl(junq_mesh *mesh,
             tail = (peer->queue_head + peer->queue_count) %
                    JUNQ_MESH_MAX_QUEUE;
             peer->queue_len[tail] = len;
+            peer->queue_channel[tail] = channel;
             if (len != 0u) {
                 memcpy(peer->queue_data[tail], data, len);
             }
@@ -355,6 +358,7 @@ static void junq_mesh_send_tick(junq_mesh *mesh, uint64_t now_ms)
         real_slot = (uint32_t)(slot_byte % mesh->cells_per_peer);
         for (uint32_t slot = 0u; slot < mesh->cells_per_peer; slot++) {
             size_t len = 0u;
+            uint32_t channel = JUNQ_CHANNEL_CELL;
             int real = 0;
             junq_status status;
 
@@ -362,6 +366,7 @@ static void junq_mesh_send_tick(junq_mesh *mesh, uint64_t now_ms)
                 size_t head = peer->queue_head;
 
                 len = peer->queue_len[head];
+                channel = peer->queue_channel[head];
                 if (len != 0u) {
                     memcpy(cell, peer->queue_data[head], len);
                 }
@@ -372,7 +377,7 @@ static void junq_mesh_send_tick(junq_mesh *mesh, uint64_t now_ms)
                 junq_mesh_fallback_cover(mesh, cell, &len);
             }
             status = junq_transport_send(mesh->underlying, &peer->node_id,
-                                         JUNQ_CHANNEL_CELL, cell, len);
+                                         channel, cell, len);
             if (status == JUNQ_OK) {
                 mesh->stats.cells_sent++;
                 if (real) {

@@ -1114,8 +1114,14 @@ junq_status junq_circuit_open(junq_client *client,
         if (status != JUNQ_OK) {
             goto cleanup;
         }
-        status = junq_circuit_setup_create_raw(work, &header, cipher_buf,
+        if (idx == 0u) {
+            status = junq_circuit_setup_create(work, header.cell_size,
+                                               &header, cipher_buf,
                                                cipher_len);
+        } else {
+            status = junq_circuit_setup_create_raw(work, &header, cipher_buf,
+                                                   cipher_len);
+        }
         if (status != JUNQ_OK) {
             goto cleanup;
         }

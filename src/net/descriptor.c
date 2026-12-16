@@ -149,3 +149,29 @@ junq_status junq_descriptor_verify(
            JUNQ_HYBRID_KEM_PUBLIC_SIZE);
     return JUNQ_OK;
 }
+
+junq_status junq_descriptor_kem_pk_for(
+    const junq_service_descriptor *descriptor, junq_kem_alg alg,
+    uint8_t *out, size_t out_cap, size_t *out_len)
+{
+    size_t len = junq_kem_public_size(alg);
+    size_t i;
+    int nonzero = 0;
+
+    if (descriptor == NULL || out == NULL || out_len == NULL || len == 0u ||
+        len > out_cap || len > JUNQ_HYBRID_KEM_PUBLIC_SIZE) {
+        return JUNQ_ERR_INVALID;
+    }
+    for (i = 0u; i < len; i++) {
+        if (descriptor->kem_pk[i] != 0u) {
+            nonzero = 1;
+            break;
+        }
+    }
+    if (!nonzero) {
+        return JUNQ_ERR_INVALID;
+    }
+    memcpy(out, descriptor->kem_pk, len);
+    *out_len = len;
+    return JUNQ_OK;
+}
