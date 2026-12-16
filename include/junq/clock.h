@@ -28,8 +28,10 @@ typedef struct junq_clock {
 junq_status junq_clock_now_ms(const junq_clock *clock, uint64_t *out_ms);
 
 /*
- * Fills out with the platform monotonic clock. Never fails when out is not
- * NULL. On failure of the underlying platform call, now_ms returns 0.
+ * Fills out with the platform wall clock in Unix epoch milliseconds for
+ * cross-node protocol timestamps (descriptors, beacon rounds, envelopes).
+ * Hosts running the network must be NTP-synchronized. Never fails when out
+ * is not NULL. On failure of the underlying platform call, now_ms returns 0.
  */
 junq_status junq_clock_system(junq_clock *out);
 

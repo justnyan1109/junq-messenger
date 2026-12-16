@@ -14,8 +14,18 @@
 
 static uint64_t junq_system_now_ms(void *ctx)
 {
+    FILETIME ft;
+    ULARGE_INTEGER ticks;
+    const uint64_t epoch_diff_100ns = 116444736000000000ull;
+
     (void)ctx;
-    return (uint64_t)GetTickCount64();
+    GetSystemTimeAsFileTime(&ft);
+    ticks.LowPart = ft.dwLowDateTime;
+    ticks.HighPart = ft.dwHighDateTime;
+    if (ticks.QuadPart < epoch_diff_100ns) {
+        return 0u;
+    }
+    return (uint64_t)((ticks.QuadPart - epoch_diff_100ns) / 10000ull);
 }
 #else
 #include <time.h>
@@ -25,7 +35,9 @@ static uint64_t junq_system_now_ms(void *ctx)
     struct timespec ts;
 
     (void)ctx;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+    /* Wall clock (Unix epoch ms) so independent nodes share descriptor
+     * timestamps and 15 s beacon rounds; hosts must be NTP-synchronized. */
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
         return 0;
     }
     return ((uint64_t)ts.tv_sec * 1000u) + ((uint64_t)ts.tv_nsec / 1000000u);
