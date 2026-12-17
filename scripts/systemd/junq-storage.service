@@ -1,0 +1,24 @@
+[Unit]
+Description=junq Blind Storage node (BS-global/BS-local)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=junq
+Group=junq
+WorkingDirectory=/opt/junq
+EnvironmentFile=/etc/junq/storage.env
+Environment=JUNQ_BIN_DIR=/opt/junq/bin
+ExecStart=/usr/bin/bash /opt/junq/scripts/junq-storage-node.sh /var/lib/junq/storage 49731 8 4
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/junq
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

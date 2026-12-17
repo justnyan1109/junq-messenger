@@ -28,6 +28,7 @@ extern "C" {
 /* Domain separators for anti-Sybil Argon2id tickets. */
 #define JUNQ_POW_SCOPE_ADMISSION 1u
 #define JUNQ_POW_SCOPE_CONTROL 2u
+#define JUNQ_POW_SCOPE_STORAGE 3u
 
 typedef struct junq_pow_params {
     uint8_t id;

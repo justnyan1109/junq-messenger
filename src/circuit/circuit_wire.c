@@ -404,6 +404,105 @@ junq_status junq_circuit_derive_data_key(
                            sizeof(info) - 1u, key);
 }
 
+junq_status junq_circuit_derive_reverse_key(
+    const uint8_t cell_id[JUNQ_CELL_ID_SIZE], const uint8_t *kem_ct,
+    size_t kem_ct_len, const uint8_t shared[JUNQ_KEY_SIZE],
+    uint8_t key[JUNQ_KEY_SIZE])
+{
+    static const uint8_t info[] = "junq-circuit-reverse-v1";
+    uint8_t salt_input[JUNQ_CELL_ID_SIZE + JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE];
+    uint8_t salt[JUNQ_HASH_SIZE];
+    junq_status status;
+
+    if (cell_id == NULL || kem_ct == NULL || shared == NULL || key == NULL ||
+        kem_ct_len > JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE) {
+        return JUNQ_ERR_INVALID;
+    }
+    memcpy(salt_input, cell_id, JUNQ_CELL_ID_SIZE);
+    memcpy(salt_input + JUNQ_CELL_ID_SIZE, kem_ct, kem_ct_len);
+    status = junq_sha256(salt_input, JUNQ_CELL_ID_SIZE + kem_ct_len, salt);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    return junq_hkdf_sha256(salt, sizeof(salt), shared, JUNQ_KEY_SIZE, info,
+                           sizeof(info) - 1u, key);
+}
+
+junq_status junq_circuit_reverse_wrap(
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE],
+    const uint8_t key[JUNQ_KEY_SIZE], const uint8_t *inner, size_t inner_len,
+    uint8_t *out, size_t cap, size_t *out_len)
+{
+    uint8_t nonce[JUNQ_NONCE_SIZE];
+    size_t cipher_len;
+    junq_status status;
+
+    if (circuit_id == NULL || key == NULL || inner == NULL ||
+        inner_len == 0u || out == NULL || out_len == NULL ||
+        inner_len > SIZE_MAX - JUNQ_CIRCUIT_REVERSE_HEADER_SIZE -
+                        JUNQ_TAG_SIZE ||
+        cap < JUNQ_CIRCUIT_REVERSE_HEADER_SIZE + inner_len + JUNQ_TAG_SIZE ||
+        JUNQ_CIRCUIT_REVERSE_HEADER_SIZE + inner_len + JUNQ_TAG_SIZE >
+            JUNQ_CIRCUIT_REVERSE_MAX) {
+        return JUNQ_ERR_LIMIT;
+    }
+    out[0] = (uint8_t)JUNQ_CIRCUIT_REVERSE_MAGIC0;
+    out[1] = (uint8_t)JUNQ_CIRCUIT_REVERSE_MAGIC1;
+    out[2] = (uint8_t)JUNQ_CIRCUIT_REVERSE_MAGIC2;
+    out[3] = (uint8_t)JUNQ_CIRCUIT_REVERSE_MAGIC3;
+    memcpy(out + 4u, circuit_id, JUNQ_CIRCUIT_ID_SIZE);
+    status = junq_random(nonce, sizeof(nonce));
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    memcpy(out + 4u + JUNQ_CIRCUIT_ID_SIZE, nonce, sizeof(nonce));
+    cipher_len = inner_len + JUNQ_TAG_SIZE;
+    status = junq_aead_seal(key, nonce, out, 4u + JUNQ_CIRCUIT_ID_SIZE,
+                            inner, inner_len,
+                            out + JUNQ_CIRCUIT_REVERSE_HEADER_SIZE,
+                            &cipher_len);
+    junq_secure_zero(nonce, sizeof(nonce));
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    *out_len = JUNQ_CIRCUIT_REVERSE_HEADER_SIZE + cipher_len;
+    return JUNQ_OK;
+}
+
+junq_status junq_circuit_reverse_unwrap(
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE],
+    const uint8_t key[JUNQ_KEY_SIZE], const uint8_t *packet,
+    size_t packet_len, uint8_t *out, size_t cap, size_t *out_len)
+{
+    size_t plain_len;
+    junq_status status;
+
+    if (circuit_id == NULL || key == NULL || packet == NULL || out == NULL ||
+        out_len == NULL ||
+        packet_len < JUNQ_CIRCUIT_REVERSE_HEADER_SIZE + JUNQ_TAG_SIZE ||
+        packet_len > JUNQ_CIRCUIT_REVERSE_MAX) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (packet[0] != (uint8_t)JUNQ_CIRCUIT_REVERSE_MAGIC0 ||
+        packet[1] != (uint8_t)JUNQ_CIRCUIT_REVERSE_MAGIC1 ||
+        packet[2] != (uint8_t)JUNQ_CIRCUIT_REVERSE_MAGIC2 ||
+        packet[3] != (uint8_t)JUNQ_CIRCUIT_REVERSE_MAGIC3 ||
+        memcmp(packet + 4u, circuit_id, JUNQ_CIRCUIT_ID_SIZE) != 0) {
+        return JUNQ_ERR_INVALID;
+    }
+    plain_len = cap;
+    status = junq_aead_open(key, packet + 4u + JUNQ_CIRCUIT_ID_SIZE,
+                            packet, 4u + JUNQ_CIRCUIT_ID_SIZE,
+                            packet + JUNQ_CIRCUIT_REVERSE_HEADER_SIZE,
+                            packet_len - JUNQ_CIRCUIT_REVERSE_HEADER_SIZE,
+                            out, &plain_len);
+    if (status != JUNQ_OK) {
+        return JUNQ_ERR_CRYPTO;
+    }
+    *out_len = plain_len;
+    return JUNQ_OK;
+}
+
 junq_status junq_circuit_ready_encode(
     const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint8_t status,
     uint8_t out[JUNQ_CIRCUIT_READY_SIZE])

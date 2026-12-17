@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <title>junq</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <svg class="svg-defs" aria-hidden="true" focusable="false">
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 16l4.5 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M3.4 20.4l17.8-8.4L3.4 3.6l3.3 6.8 8.8 1.6-8.8 1.6-3.3 6.8z" fill="currentColor"/></symbol>
+    <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="10" r="1.2" fill="currentColor"/><circle cx="15" cy="10" r="1.2" fill="currentColor"/><path d="M8.3 14.2c1 1.4 2.3 2.1 3.7 2.1s2.7-.7 3.7-2.1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-attach" viewBox="0 0 24 24"><path d="M20 11.4l-8.2 8.2a4.6 4.6 0 01-6.5-6.5l8.5-8.5a3.2 3.2 0 014.5 4.5l-8.3 8.3a1.8 1.8 0 01-2.6-2.6l7.6-7.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7" fill="currentColor"/><circle cx="12" cy="12" r="1.7" fill="currentColor"/><circle cx="19" cy="12" r="1.7" fill="currentColor"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4.2L19 9.2 14.8 5 4 15.8V20zM13.4 6.4l4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M12 8.6A3.4 3.4 0 1012 15.4 3.4 3.4 0 0012 8.6zm8.2 4.4l-1.8.6a6.6 6.6 0 01-.7 1.7l1.1 1.6-1.9 1.9-1.6-1.1a6.6 6.6 0 01-1.7.7l-.6 1.8h-2.7l-.6-1.8a6.6 6.6 0 01-1.7-.7l-1.6 1.1-1.9-1.9 1.1-1.6a6.6 6.6 0 01-.7-1.7L3.8 13v-2.7l1.8-.6a6.6 6.6 0 01.7-1.7L5.2 6.4l1.9-1.9 1.6 1.1a6.6 6.6 0 011.7-.7l.6-1.8h2.7l.6 1.8a6.6 6.6 0 011.7.7l1.6-1.1 1.9 1.9-1.1 1.6a6.6 6.6 0 01.7 1.7l1.8.6z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" transform="translate(0 -1)"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M8 10V7.5a4 4 0 018 0V10" fill="none" stroke="currentColor" stroke-width="1.9"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-double-check" viewBox="0 0 26 24"><path d="M2.5 12.6l3.9 3.9L15 7.9M10.5 12.6l3.9 3.9L23 7.9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2L4.5 13.5H11l-1 8.5L19.5 10H13l0-8z" fill="currentColor"/></symbol>
+    <symbol id="i-route" viewBox="0 0 24 24"><circle cx="5" cy="18" r="2.3" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="19" cy="6" r="2.3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M7 17c2-3 3-5 5-5s3 2 5-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-cover" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5 9-5zm-9 8.5l9 5 9-5M3 15.5l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 10.5v6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="7.3" r="1.2" fill="currentColor"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.2A8.2 8.2 0 019.8 4 8.5 8.5 0 1020 14.2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.8" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  </svg>
+
+  <!-- PIN / auth screen -->
+  <div id="auth-screen" class="auth-screen hidden">
+    <div class="auth-card" id="auth-card">
+      <div class="auth-logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M7 4v12.2c0 2.5 1.6 4.1 4.1 4.1 2.2 0 3.8-1.2 4.4-3.1" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="16.5" cy="5.5" r="1.6" fill="currentColor"/></svg>
+      </div>
+      <h1 id="auth-title">Введите PIN-код</h1>
+      <p id="auth-subtitle">Локальный вход в junq</p>
+      <button type="button" class="pin-field" id="pin-field" aria-label="Поле PIN-кода">
+        <div class="pin-dots" id="pin-dots" aria-hidden="true"></div>
+        <input id="pin-input" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="off" autofocus>
+      </button>
+      <div class="auth-error" id="auth-error" role="alert"></div>
+      <button type="button" class="btn-primary" id="auth-submit">Далее</button>
+      <div class="auth-hint" id="auth-hint"></div>
+    </div>
+  </div>
+
+  <!-- Main app -->
+  <div id="app" class="app hidden">
+    <aside class="sidebar" id="sidebar">
+      <header class="sidebar-header">
+        <div class="menu-wrap">
+          <button type="button" class="icon-btn" id="menu-btn" title="Меню" aria-haspopup="true" aria-expanded="false">
+            <svg><use href="#i-menu"/></svg>
+          </button>
+          <div class="profile-menu hidden" id="profile-menu">
+            <div class="profile-menu-head">
+              <div class="avatar avatar-small" id="menu-avatar">В</div>
+              <div>
+                <div class="profile-menu-name" id="menu-name">Вы</div>
+                <div class="profile-menu-username" id="menu-username">@junq</div>
+              </div>
+            </div>
+            <button type="button" class="menu-item" id="open-settings">
+              <svg><use href="#i-settings"/></svg><span>Настройки</span>
+            </button>
+            <button type="button" class="menu-item danger" id="menu-logout">
+              <svg><use href="#i-logout"/></svg><span>Выйти и заблокировать</span>
+            </button>
+          </div>
+        </div>
+        <div class="search-box">
+          <svg class="search-icon"><use href="#i-search"/></svg>
+          <input id="search-input" type="search" placeholder="Поиск" autocomplete="off">
+        </div>
+        <button type="button" class="icon-btn" id="theme-toggle" title="Тёмная тема" aria-label="Переключить тему">
+          <svg><use href="#i-moon"/></svg>
+        </button>
+      </header>
+      <div class="chat-list" id="chat-list" role="list"></div>
+      <button type="button" class="fab" id="new-chat-btn" title="Новый чат">
+        <svg><use href="#i-edit"/></svg>
+      </button>
+    </aside>
+
+    <main class="chat-pane" id="chat-pane">
+      <div class="empty-state" id="empty-state">
+        <div class="empty-badge">junq</div>
+        <h2>Выберите чат</h2>
+        <p>Откройте переписку слева или начните новый чат.</p>
+        <span class="empty-tag"><svg><use href="#i-lock"/></svg>локальный веб-прототип</span>
+      </div>
+      <section class="chat-view hidden" id="chat-view" aria-live="polite">
+        <header class="chat-header">
+          <button type="button" class="icon-btn mobile-only" id="back-btn" title="Назад">
+            <svg><use href="#i-back"/></svg>
+          </button>
+          <div class="avatar" id="chat-avatar">А</div>
+          <div class="chat-header-info">
+            <div class="chat-title" id="chat-title">Чат</div>
+            <div class="chat-status" id="chat-status"></div>
+          </div>
+          <div class="chat-header-actions">
+            <button type="button" class="icon-btn" title="Поиск по чату">
+              <svg><use href="#i-search"/></svg>
+            </button>
+            <button type="button" class="icon-btn" title="Ещё">
+              <svg><use href="#i-more"/></svg>
+            </button>
+          </div>
+        </header>
+        <div class="messages" id="messages"></div>
+        <footer class="composer-wrap">
+          <div class="compose-options" id="compose-options" aria-label="Параметры отправки">
+            <button type="button" class="option-chip" id="opt-pow" title="Стоимость PoW — нажмите, чтобы изменить">
+              <svg><use href="#i-bolt"/></svg>
+              <span id="opt-pow-label">PoW: 1 бит · 3 с</span>
+            </button>
+            <button type="button" class="option-chip" id="opt-hops" title="Число хопов маршрута — нажмите, чтобы изменить">
+              <svg><use href="#i-route"/></svg>
+              <span id="opt-hops-label">Маршрут: 3 хопа · 3 с</span>
+            </button>
+            <button type="button" class="option-chip active" id="opt-cover" title="Маскировочный трафик">
+              <svg><use href="#i-cover"/></svg>
+              <span id="opt-cover-label">Cover: вкл</span>
+            </button>
+            <span class="compose-hint">демо-параметры отправки</span>
+          </div>
+          <div class="composer">
+            <button type="button" class="icon-btn composer-icon" title="Прикрепить">
+              <svg><use href="#i-attach"/></svg>
+            </button>
+            <div class="composer-input-wrap">
+              <textarea id="message-input" rows="1" placeholder="Написать сообщение..." maxlength="4096"></textarea>
+              <button type="button" class="icon-btn composer-smile" title="Эмодзи">
+                <svg><use href="#i-smile"/></svg>
+              </button>
+            </div>
+            <button type="button" class="send-btn" id="send-btn" title="Отправить">
+              <svg><use href="#i-send"/></svg>
+            </button>
+          </div>
+        </footer>
+      </section>
+    </main>
+  </div>
+
+  <!-- Settings modal -->
+  <div class="modal-backdrop hidden" id="settings-modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="modal-head">
+        <h2 id="settings-title">Настройки</h2>
+        <button type="button" class="icon-btn modal-close" data-close="settings-modal">
+          <svg><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label" for="settings-name">Отображаемое имя</label>
+        <input class="text-field" id="settings-name" maxlength="64" autocomplete="off">
+        <div class="field-label">Оформление</div>
+        <div class="theme-switch" id="theme-switch">
+          <button type="button" class="theme-option" data-theme="light">
+            <span class="theme-preview theme-light"></span>Светлая
+          </button>
+          <button type="button" class="theme-option" data-theme="dark">
+            <span class="theme-preview theme-dark"></span>Тёмная
+          </button>
+        </div>
+        <label class="field-label" for="settings-autolock">Автоблокировка по бездействию</label>
+        <select class="text-field" id="settings-autolock">
+          <option value="0">Выключена</option>
+          <option value="1">1 минута</option>
+          <option value="5">5 минут</option>
+          <option value="15">15 минут</option>
+          <option value="30">30 минут</option>
+        </select>
+        <div class="settings-note">
+          PIN-код хранится только на этом устройстве в виде PBKDF2-хеша.
+          Сетевые функции junq подключаются через локальный worker.
+        </div>
+        <div class="settings-divider"></div>
+        <div class="field-label">Локальный профиль junq</div>
+        <div class="settings-note" id="junq-profile-info">Проверка профиля…</div>
+        <div class="junq-profile-actions">
+          <button type="button" class="btn-secondary" id="junq-profile-create">Создать профиль junq</button>
+        </div>
+        <div class="field-label">Сеть junq</div>
+        <div class="settings-note">
+          Relay peer и входной relay в формате
+          <code>NODE_HEX:путь_к_junq.pub</code> для реальной отправки в чаты
+          с подключённым контактом.
+        </div>
+        <input id="net-peer" class="text-field" placeholder="127.0.0.1:49731" autocomplete="off">
+        <input id="net-relay-hop" class="text-field" placeholder="NODE_HEX:/path/to/relay/junq.pub" autocomplete="off">
+        <div class="junq-profile-actions">
+          <button type="button" class="btn-secondary" id="net-save">Сохранить сеть</button>
+        </div>
+        <div class="settings-divider"></div>
+        <div class="field-label">Офлайн-доставка · Blind Storage</div>
+        <div class="settings-note" id="bs-note">
+          Онлайн-сообщения идут напрямую через onion (c2c). Blind Storage
+          используется только для офлайна: если получатель не подтвердил
+          доставку, сообщение сохраняется в BS-global и будет забрано им при
+          подключении. Операции идут от локального профиля через onion proxy
+          к узлу-хранилищу (по умолчанию relay; он должен быть запущен с
+          <code>--bs-dir</code> и hour-start seed-историей). Для стабильной
+          работы лучше указать отдельный узел-хранилище (peer + hop), не
+          совпадающий с relay — тогда операции идут параллельно с worker'ом;
+          если peer хранилища совпадает с relay, worker на время операции
+          приостанавливается.
+        </div>
+        <label class="field-label" for="bs-mode">Хранилище</label>
+        <select class="text-field" id="bs-mode">
+          <option value="global">BS-global (офлайн-очередь)</option>
+          <option value="local">BS-local (диагностика)</option>
+        </select>
+        <label class="field-label" for="bs-peer">Peer хранилища (host:port, пусто = relay)</label>
+        <input id="bs-peer" class="text-field" placeholder="127.0.0.1:49731" autocomplete="off">
+        <label class="field-label" for="bs-target">Узел-хранилище (hop, пусто = relay)</label>
+        <input id="bs-target" class="text-field" placeholder="NODE_HEX:/path/storage/junq.pub" autocomplete="off">
+        <label class="field-label" for="bs-columns">Столбцов в таблице BS</label>
+        <input id="bs-columns" class="text-field" type="number" min="1" max="256" value="8">
+        <div class="junq-profile-actions">
+          <button type="button" class="btn-secondary" id="bs-save-config">Сохранить настройки BS</button>
+        </div>
+        <div class="bs-actions">
+          <button type="button" class="btn-secondary" id="bs-offline-check">Проверить офлайн-сообщения</button>
+        </div>
+        <div class="settings-note" id="bs-status">Проверка хранилища…</div>
+        <label class="field-label" for="bs-recipient">Получатель записей</label>
+        <select id="bs-recipient" class="text-field"></select>
+        <input id="bs-salt" class="text-field" maxlength="64" placeholder="Соль столбца (пусто = junq)" autocomplete="off">
+        <input id="bs-column" class="text-field" type="number" min="0" max="255" placeholder="Номер столбца (вместо соли)">
+        <textarea id="bs-message" class="text-field" rows="2" maxlength="4096" placeholder="Текст записи / first-contact"></textarea>
+        <div class="bs-actions">
+          <button type="button" class="btn-secondary" id="bs-put">BS put</button>
+          <button type="button" class="btn-secondary" id="bs-get">BS get</button>
+          <button type="button" class="btn-secondary" id="bs-fc-put">First-contact отправить</button>
+          <button type="button" class="btn-secondary" id="bs-fc-get">First-contact получить</button>
+          <button type="button" class="btn-secondary" id="bs-history">History</button>
+        </div>
+        <div class="settings-note bs-result" id="bs-result">Готово к операции.</div>
+        <div class="settings-divider"></div>
+        <div class="field-label">Безопасность</div>
+        <div class="settings-note">
+          Смена PIN перешифрует passphrase профиля и завершит другие сессии.
+          После 5 неверных попыток вход блокируется на 60 секунд.
+        </div>
+        <input class="text-field" id="pin-old" type="password" inputmode="numeric" maxlength="8" placeholder="Текущий PIN" autocomplete="current-password">
+        <input class="text-field" id="pin-new" type="password" inputmode="numeric" maxlength="8" placeholder="Новый PIN (4–8 цифр)" autocomplete="new-password">
+        <div class="junq-profile-actions">
+          <button type="button" class="btn-secondary" id="pin-change">Сменить PIN</button>
+        </div>
+        <div class="settings-note" id="pin-change-note"></div>
+        <div class="settings-divider"></div>
+        <div class="field-label">Автоматизация · REST API</div>
+        <div class="settings-note">
+          Токен для скриптов и ботов: передавайте его в заголовке
+          <code>Authorization: Bearer &lt;token&gt;</code> к эндпоинтам
+          <code>/api/state</code>, <code>/api/chats</code>,
+          <code>/api/chats/&lt;id&gt;/messages</code>. Живые события
+          приходят в веб-интерфейс через SSE <code>/api/events</code>.
+        </div>
+        <div class="token-create-row">
+          <input id="token-label" class="text-field" maxlength="64" placeholder="Например, бот-напоминалка" autocomplete="off">
+          <select id="token-scope" class="text-field token-scope" title="Права токена">
+            <option value="full">Полный доступ</option>
+            <option value="read">Только чтение</option>
+          </select>
+          <button type="button" class="btn-primary" id="token-create">Создать</button>
+        </div>
+        <div class="token-new hidden" id="token-new"></div>
+        <div class="token-list" id="token-list"></div>
+        <div class="settings-divider"></div>
+        <div class="field-label">Журнал действий</div>
+        <div class="audit-list" id="audit-list"></div>
+        <div class="settings-divider"></div>
+        <div class="field-label">Диагностика</div>
+        <div class="bs-actions">
+          <button type="button" class="btn-secondary" id="doctor-run">Проверить систему</button>
+        </div>
+        <div class="settings-note bs-result" id="doctor-result">Нажмите «Проверить систему» для отчёта.</div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-secondary" data-close="settings-modal">Отмена</button>
+        <button type="button" class="btn-primary" id="settings-save">Сохранить</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- New chat modal -->
+  <div class="modal-backdrop hidden" id="new-chat-modal">
+    <div class="modal modal-small" role="dialog" aria-modal="true" aria-labelledby="new-chat-title">
+      <div class="modal-head">
+        <h2 id="new-chat-title">Новый чат</h2>
+        <button type="button" class="icon-btn modal-close" data-close="new-chat-modal">
+          <svg><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label" for="new-chat-name">Имя контакта или чата</label>
+        <input class="text-field" id="new-chat-name" maxlength="64" placeholder="Например, Мария" autocomplete="off">
+        <label class="field-label" for="new-chat-node">Node ID контакта (необязательно, для сети junq)</label>
+        <input class="text-field" id="new-chat-node" maxlength="64" placeholder="64 hex-символа" autocomplete="off">
+        <label class="field-label" for="new-chat-pub">Путь к junq.pub контакта</label>
+        <input class="text-field" id="new-chat-pub" placeholder="/путь/к/contact/junq.pub" autocomplete="off">
+        <div class="auth-error" id="new-chat-error"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-secondary" data-close="new-chat-modal">Отмена</button>
+        <button type="button" class="btn-primary" id="new-chat-create">Создать</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Message delivery details modal -->
+  <div class="modal-backdrop hidden" id="message-modal">
+    <div class="modal modal-details" role="dialog" aria-modal="true" aria-labelledby="message-modal-title">
+      <div class="modal-head">
+        <h2 id="message-modal-title">Детали доставки</h2>
+        <button type="button" class="icon-btn modal-close" data-close="message-modal">
+          <svg><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <div class="modal-body details-body" id="message-details"></div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

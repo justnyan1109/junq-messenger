@@ -31,6 +31,13 @@
 #define JUNQ_CIRCUIT_REKEY_FLAG_ACK 1u
 #define JUNQ_CIRCUIT_REKEY_ACK_PAYLOAD_SIZE \
     (JUNQ_CIRCUIT_ID_SIZE + 8u + 1u)
+#define JUNQ_CIRCUIT_REVERSE_HEADER_SIZE \
+    (4u + JUNQ_CIRCUIT_ID_SIZE + JUNQ_NONCE_SIZE)
+#define JUNQ_CIRCUIT_REVERSE_MAX JUNQ_CELL_MAX_SIZE
+#define JUNQ_CIRCUIT_REVERSE_MAGIC0 'J'
+#define JUNQ_CIRCUIT_REVERSE_MAGIC1 'C'
+#define JUNQ_CIRCUIT_REVERSE_MAGIC2 'R'
+#define JUNQ_CIRCUIT_REVERSE_MAGIC3 '1'
 
 #define JUNQ_CIRCUIT_SETUP_MAGIC0 'J'
 #define JUNQ_CIRCUIT_SETUP_MAGIC1 'C'
@@ -116,6 +123,25 @@ junq_status junq_circuit_derive_data_key(
     const uint8_t cell_id[JUNQ_CELL_ID_SIZE], const uint8_t *kem_ct,
     size_t kem_ct_len, const uint8_t shared[JUNQ_KEY_SIZE],
     uint8_t key[JUNQ_KEY_SIZE]);
+junq_status junq_circuit_derive_reverse_key(
+    const uint8_t cell_id[JUNQ_CELL_ID_SIZE], const uint8_t *kem_ct,
+    size_t kem_ct_len, const uint8_t shared[JUNQ_KEY_SIZE],
+    uint8_t key[JUNQ_KEY_SIZE]);
+
+/*
+ * Reverse-path proxy layer: [magic "JCR1" || circuit_id[16] || nonce[12]]
+ * followed by AEAD(key, nonce, aad=first 20 header bytes, inner) ciphertext.
+ * Each hop towards the client wraps the current packet with its own reverse
+ * key; the client unwraps with route hop keys in order 0..n-1.
+ */
+junq_status junq_circuit_reverse_wrap(
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE],
+    const uint8_t key[JUNQ_KEY_SIZE], const uint8_t *inner, size_t inner_len,
+    uint8_t *out, size_t cap, size_t *out_len);
+junq_status junq_circuit_reverse_unwrap(
+    const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE],
+    const uint8_t key[JUNQ_KEY_SIZE], const uint8_t *packet,
+    size_t packet_len, uint8_t *out, size_t cap, size_t *out_len);
 junq_status junq_circuit_data_nonce(
     const uint8_t circuit_id[JUNQ_CIRCUIT_ID_SIZE], uint64_t seq,
     uint8_t nonce[JUNQ_NONCE_SIZE]);

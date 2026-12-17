@@ -31,7 +31,21 @@ add_library(junq_core STATIC
     src/onion/cell.c
     src/onion/replay.c
     src/onion/onion.c
+    src/proxy/proxy.c
+    src/proxy/proxy_stream.c
+    src/proxy/proxy_bridge.c
+    src/storage/storage.c
+    src/storage/storage_file.c
+    src/storage/blind.c
+    src/storage/bs_sync.c
+    src/storage/bs_sync_net.c
+    src/storage/bs_sync_proxy.c
+    src/storage/bs_sync_worker.c
+    src/storage/bs_params_net.c
+    src/storage/bs_adaptive.c
     src/beacon/beacon.c
+    src/beacon/seedchain.c
+    src/beacon/seed_history.c
     src/beacon/pow.c
     src/service/service.c
     src/service/service_policy.c
@@ -81,7 +95,9 @@ endif()
 if(JUNQ_BUILD_TOOLS)
     add_executable(junq-node tools/junq_node.c tools/cli_common.c)
     target_link_libraries(junq-node PRIVATE junq_core)
-    target_include_directories(junq-node PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tools)
+    target_include_directories(junq-node PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
     if(JUNQ_WITH_JNET)
         target_link_libraries(junq-node PRIVATE jnet)
     endif()
@@ -89,11 +105,17 @@ if(JUNQ_BUILD_TOOLS)
 
     add_executable(junq-client tools/junq_client.c tools/cli_common.c)
     target_link_libraries(junq-client PRIVATE junq_core)
-    target_include_directories(junq-client PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tools)
+    target_include_directories(junq-client PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/tools
+        ${CMAKE_CURRENT_SOURCE_DIR}/src)
     if(JUNQ_WITH_JNET)
         target_link_libraries(junq-client PRIVATE jnet)
     endif()
     junq_set_warnings(junq-client)
+
+    add_executable(junq-seed-snapshot tools/junq_seed_snapshot.c)
+    target_link_libraries(junq-seed-snapshot PRIVATE junq_core)
+    junq_set_warnings(junq-seed-snapshot)
 
     add_executable(junqctl tools/junqctl.c)
     target_link_libraries(junqctl PRIVATE junq_core)
@@ -124,6 +146,27 @@ if(JUNQ_BUILD_TESTS)
         tests/test_onion.c
         tests/test_pow.c
         tests/test_beacon.c
+        tests/test_seedchain.c
+        tests/test_proxy.c
+        tests/test_proxy_transport.c
+        tests/test_proxy_stream.c
+        tests/test_proxy_bridge.c
+        tests/test_seed_history.c
+        tests/test_storage.c
+        tests/test_storage_persist.c
+        tests/test_storage_file.c
+        tests/test_blind_service.c
+        tests/test_blind_transport.c
+        tests/test_bs_sync.c
+        tests/test_bs_sync_net.c
+        tests/test_bs_params_net.c
+        tests/test_bs_adaptive.c
+        tests/test_bs_calibration.c
+        tests/test_m6_integration.c
+        tests/test_m6_cross_federation.c
+        tests/test_m6_sync_worker.c
+        tests/test_m6_seed_bootstrap.c
+        tests/test_m6_delay_budget.c
         tests/test_e2e_onion.c
         tests/test_mesh.c
         tests/test_forward_delay.c
@@ -161,6 +204,9 @@ if(JUNQ_BUILD_FUZZERS)
         fuzz_circuit
         fuzz_trust
         fuzz_onion
+        fuzz_seedchain
+        fuzz_proxy
+        fuzz_storage
     )
     foreach(fuzz_name IN LISTS JUNQ_FUZZ_TARGETS)
         if(CMAKE_C_COMPILER_ID MATCHES "Clang")

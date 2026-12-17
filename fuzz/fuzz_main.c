@@ -13,6 +13,7 @@ int main(int argc, char **argv)
     static const uint8_t empty = 0u;
     static const char *const magics[] = {
         "JCL1", "JCS1", "JCD1", "JRK1", "JDS1", "JRPT1\n", "{",
+        "JPX1", "JBS1", "JFS1", "JHS1", "JHR1", "JQST", "JSY1", "JBP1",
     };
     uint8_t buf[16384];
     unsigned state = 0x12345678u;

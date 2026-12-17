@@ -7,6 +7,7 @@
 #include "junq/circuit.h"
 #include "junq/envelope.h"
 #include "junq/pow.h"
+#include "junq/proxy.h"
 
 #define JUNQ_CLIENT_DEFAULT_TTL_MS 60000u
 #define JUNQ_CLIENT_DEFAULT_BATCH_MAX 8u
@@ -922,9 +923,10 @@ static junq_status junq_client_build_return_ack(
         now_ms, out_cell);
 }
 
-junq_status junq_circuit_open(junq_client *client,
-                             const junq_onion_route *route, uint64_t now_ms,
-                             junq_circuit *out_circuit)
+static junq_status junq_circuit_open_internal(
+    junq_client *client, const junq_onion_route *route, uint64_t now_ms,
+    const uint8_t circuit_id_in[JUNQ_CIRCUIT_ID_SIZE],
+    junq_circuit *out_circuit)
 {
     uint8_t kem_ct[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE];
     uint8_t shared[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_KEY_SIZE];
@@ -980,10 +982,23 @@ junq_status junq_circuit_open(junq_client *client,
     }
     (void)fallback;
 
+    if (circuit_id_in != NULL) {
+        static const uint8_t zero_id[JUNQ_CIRCUIT_ID_SIZE] = {0u};
+
+        if (memcmp(circuit_id_in, zero_id, JUNQ_CIRCUIT_ID_SIZE) == 0) {
+            return JUNQ_ERR_INVALID;
+        }
+    }
     memset(out_circuit, 0, sizeof(*out_circuit));
-    status = junq_random(out_circuit->circuit_id, JUNQ_CIRCUIT_ID_SIZE);
-    if (status != JUNQ_OK) {
-        return status;
+    if (circuit_id_in != NULL) {
+        memcpy(out_circuit->circuit_id, circuit_id_in,
+               JUNQ_CIRCUIT_ID_SIZE);
+    } else {
+        status = junq_random(out_circuit->circuit_id,
+                             JUNQ_CIRCUIT_ID_SIZE);
+        if (status != JUNQ_OK) {
+            return status;
+        }
     }
     out_circuit->route = *route;
     out_circuit->policy = client->policy;
@@ -1032,6 +1047,12 @@ junq_status junq_circuit_open(junq_client *client,
         status = junq_circuit_derive_data_key(cell_id[idx], kem_ct[idx],
                                               ct_len, shared[idx],
                                               out_circuit->data_key[idx]);
+        if (status != JUNQ_OK) {
+            goto cleanup;
+        }
+        status = junq_circuit_derive_reverse_key(
+            cell_id[idx], kem_ct[idx], ct_len, shared[idx],
+            out_circuit->reverse_key[idx]);
         if (status != JUNQ_OK) {
             goto cleanup;
         }
@@ -1147,6 +1168,27 @@ cleanup:
     return status;
 }
 
+junq_status junq_circuit_open(junq_client *client,
+                             const junq_onion_route *route, uint64_t now_ms,
+                             junq_circuit *out_circuit)
+{
+    return junq_circuit_open_internal(client, route, now_ms, NULL,
+                                      out_circuit);
+}
+
+junq_status junq_circuit_open_with_id(junq_client *client,
+                                      const junq_onion_route *route,
+                                      uint64_t now_ms,
+                                      const uint8_t circuit_id[16],
+                                      junq_circuit *out_circuit)
+{
+    if (circuit_id == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    return junq_circuit_open_internal(client, route, now_ms, circuit_id,
+                                      out_circuit);
+}
+
 junq_status junq_circuit_send(junq_client *client, junq_circuit *circuit,
                               const junq_identity *recipient,
                               const uint8_t *message, size_t message_len,
@@ -1177,6 +1219,25 @@ junq_status junq_circuit_send(junq_client *client, junq_circuit *circuit,
     }
     return junq_client_circuit_send_data(client, circuit, 0u, envelope,
                                          envelope_len);
+}
+
+junq_status junq_circuit_send_proxy(junq_client *client,
+                                    junq_circuit *circuit,
+                                    const uint8_t *frame, size_t frame_len,
+                                    uint64_t now_ms)
+{
+    junq_proxy_frame parsed;
+    size_t consumed = 0u;
+
+    if (client == NULL || circuit == NULL || frame == NULL ||
+        frame_len == 0u || !circuit->active || !circuit->ready ||
+        now_ms > circuit->expires_ms ||
+        junq_proxy_frame_decode(frame, frame_len, &parsed, &consumed) !=
+            JUNQ_OK) {
+        return JUNQ_ERR_INVALID;
+    }
+    return junq_client_circuit_send_data(client, circuit, 0u, frame,
+                                         frame_len);
 }
 
 junq_status junq_circuit_send_cover(junq_client *client,
@@ -1228,4 +1289,62 @@ junq_status junq_circuit_close(junq_client *client, junq_circuit *circuit,
 int junq_circuit_is_ready(const junq_circuit *circuit)
 {
     return (circuit != NULL) ? circuit->ready : 0;
+}
+
+junq_status junq_circuit_reverse_open(const junq_circuit *circuit,
+                                      const uint8_t *packet,
+                                      size_t packet_len, uint8_t *out,
+                                      size_t cap, size_t *out_len)
+{
+    uint8_t buf_a[JUNQ_CIRCUIT_REVERSE_MAX];
+    uint8_t buf_b[JUNQ_CIRCUIT_REVERSE_MAX];
+    const uint8_t *current = packet;
+    size_t current_len = packet_len;
+    uint8_t *work = buf_a;
+    size_t n;
+    size_t idx;
+    junq_status status;
+
+    if (circuit == NULL || packet == NULL || out == NULL ||
+        out_len == NULL || packet_len == 0u ||
+        packet_len > JUNQ_CIRCUIT_REVERSE_MAX) {
+        return JUNQ_ERR_INVALID;
+    }
+    n = circuit->route.hop_count;
+    if (n == 0u || n > JUNQ_CIRCUIT_MAX_HOPS ||
+        n > circuit->policy.hop_count) {
+        return JUNQ_ERR_INVALID;
+    }
+    for (idx = 0u; idx < n; idx++) {
+        size_t inner_len = 0u;
+
+        status = junq_circuit_reverse_unwrap(
+            circuit->circuit_id, circuit->reverse_key[idx], current,
+            current_len, work, JUNQ_CIRCUIT_REVERSE_MAX, &inner_len);
+        if (status != JUNQ_OK) {
+            junq_secure_zero(buf_a, sizeof(buf_a));
+            junq_secure_zero(buf_b, sizeof(buf_b));
+            return status;
+        }
+        if (idx + 1u == n) {
+            if (inner_len > cap) {
+                junq_secure_zero(buf_a, sizeof(buf_a));
+                junq_secure_zero(buf_b, sizeof(buf_b));
+                return JUNQ_ERR_LIMIT;
+            }
+            if (inner_len != 0u) {
+                memcpy(out, work, inner_len);
+            }
+            *out_len = inner_len;
+            junq_secure_zero(buf_a, sizeof(buf_a));
+            junq_secure_zero(buf_b, sizeof(buf_b));
+            return JUNQ_OK;
+        }
+        current = work;
+        current_len = inner_len;
+        work = (work == buf_a) ? buf_b : buf_a;
+    }
+    junq_secure_zero(buf_a, sizeof(buf_a));
+    junq_secure_zero(buf_b, sizeof(buf_b));
+    return JUNQ_ERR_CRYPTO;
 }

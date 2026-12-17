@@ -11,3 +11,9 @@ build-*/
 .cache/
 compile_commands.json
 fuzz/corpus/
+__pycache__/
+*.pyc
+dist/
+web-state.json
+web-state.json.tmp
+storage-node/

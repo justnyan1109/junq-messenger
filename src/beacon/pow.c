@@ -175,7 +175,8 @@ static junq_status junq_pow_antisysbil_compute(
 
     if (seed == NULL || subject == NULL || nonce == NULL || out == NULL ||
         (scope != JUNQ_POW_SCOPE_ADMISSION &&
-         scope != JUNQ_POW_SCOPE_CONTROL)) {
+         scope != JUNQ_POW_SCOPE_CONTROL &&
+         scope != JUNQ_POW_SCOPE_STORAGE)) {
         return JUNQ_ERR_INVALID;
     }
     params = junq_pow_params_get(params_id);

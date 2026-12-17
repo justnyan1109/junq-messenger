@@ -46,6 +46,8 @@ typedef struct junq_service_stats {
     uint64_t trust_pins;
     uint64_t trust_penalties;
     uint64_t trust_revocations;
+    uint64_t proxy_frames_rx;
+    uint64_t proxy_cover_drops;
 } junq_service_stats;
 
 #define JUNQ_SERVICE_TRUST_MAX_SCORE 1000u
@@ -72,6 +74,42 @@ typedef void (*junq_service_envelope_fn)(void *ctx,
 typedef void (*junq_service_circuit_ready_fn)(
     void *ctx, const junq_node_id *src,
     const uint8_t circuit_id[16], uint8_t status);
+
+/*
+ * Route reachability probe (control channel):
+ *   JRC1 || request_id(8, BE) || target_node_id(32)
+ * A relay that sees target in its transport map replies:
+ *   JRA1 || request_id(8, BE) || target_node_id(32) || status(1)
+ * with status=1 when reachable. Replies are delivered to on_control.
+ */
+#define JUNQ_SERVICE_ROUTE_CHECK_SIZE 44u
+#define JUNQ_SERVICE_ROUTE_REPLY_SIZE 45u
+
+typedef void (*junq_service_control_fn)(void *ctx, const junq_node_id *src,
+                                        const uint8_t *data, size_t len,
+                                        uint64_t now_ms);
+
+/*
+ * Receives a decoded-valid proxy frame payload delivered by the exit hop of
+ * an onion circuit. COVER frames never reach this callback (dropped inside
+ * the service). frame is the raw junq_proxy_frame encoding; the callback may
+ * decode/dispatch it through a junq_proxy_registry.
+ */
+typedef void (*junq_service_proxy_fn)(void *ctx, const junq_node_id *prev_hop,
+                                      const uint8_t circuit_id[16],
+                                      const uint8_t *frame, size_t len,
+                                      uint64_t now_ms);
+
+/*
+ * Receives a reverse-path circuit packet (magic JCR1) at the client node.
+ * The application/client unwraps it with junq_circuit_reverse_open() using
+ * the circuit's reverse keys to obtain the opaque payload (for example, a
+ * junq_proxy_frame).
+ */
+typedef void (*junq_service_reverse_fn)(void *ctx,
+                                        const junq_node_id *prev_hop,
+                                        const uint8_t *packet, size_t len,
+                                        uint64_t now_ms);
 
 /*
  * Static v0 admission chain. If enabled, this service only accepts a circuit
@@ -152,10 +190,23 @@ typedef struct junq_service_config {
      */
     uint64_t forward_delay_min_ms;
     uint64_t forward_delay_max_ms;
+    /*
+     * Optional route delay budget mode: when non-zero, per-hop forwarding
+     * delay is derived from the remaining TTL instead of sampling
+     * [min,max] independently. For a cell with remaining TTL t>1 the hop
+     * delay is budget >> (t-1); other forwarded packets (reverse/control
+     * paths) get budget/4. The geometric split guarantees that the sum over
+     * the whole route stays <= budget for any hop count (3 hops: 1/4+1/2,
+     * 5 hops: 1/16+1/8+1/4+1/2). Set 0 to use the classic per-hop mode.
+     */
+    uint64_t forward_delay_budget_ms;
     int disable_forward_delay;
     junq_clock clock;              /* zero-initialized => system clock */
     junq_service_envelope_fn on_envelope;
+    junq_service_proxy_fn on_proxy_frame;
+    junq_service_reverse_fn on_reverse_circuit;
     junq_service_circuit_ready_fn on_circuit_ready;
+    junq_service_control_fn on_control;
     void *ctx;
 } junq_service_config;
 
@@ -258,6 +309,16 @@ junq_status junq_service_request_map_pow(junq_service *service,
 /* Control-channel RTT probe and observed latency table. */
 junq_status junq_service_ping(junq_service *service,
                               const junq_node_id *dst, uint64_t now_ms);
+
+/*
+ * Origin-side reverse proxy send: wraps frame bytes with this circuit's
+ * reverse key and sends them back along the circuit path (prev_hop chain) to
+ * the client. The circuit entry must be a final exit (next_hop zero), still
+ * active at now_ms. Returns JUNQ_ERR_NOT_FOUND for unknown/expired circuit.
+ */
+junq_status junq_service_circuit_send_reverse(
+    junq_service *service, const uint8_t circuit_id[16],
+    const uint8_t *frame, size_t frame_len, uint64_t now_ms);
 junq_status junq_service_latency_get(const junq_service *service,
                                      const junq_node_id *node_id,
                                      uint64_t now_ms, uint32_t *out_rtt_ms,

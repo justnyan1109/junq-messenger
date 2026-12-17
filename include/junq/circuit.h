@@ -46,6 +46,7 @@ typedef struct junq_circuit {
     junq_onion_route route;
     junq_policy policy;
     uint8_t data_key[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_KEY_SIZE];
+    uint8_t reverse_key[JUNQ_CIRCUIT_MAX_HOPS][JUNQ_KEY_SIZE];
     junq_circuit_rekey_state rekey;
     uint64_t expires_ms;
     uint64_t next_seq;
@@ -70,6 +71,17 @@ junq_status junq_circuit_open(junq_client *client,
                              const junq_onion_route *route, uint64_t now_ms,
                              junq_circuit *out_circuit);
 
+/*
+ * Same as junq_circuit_open, but uses a caller-provided non-zero circuit_id.
+ * Useful when the caller must announce an admission token for that circuit
+ * id to the next hop before sending the setup cell (federation sync peers).
+ */
+junq_status junq_circuit_open_with_id(junq_client *client,
+                                      const junq_onion_route *route,
+                                      uint64_t now_ms,
+                                      const uint8_t circuit_id[16],
+                                      junq_circuit *out_circuit);
+
 junq_status junq_circuit_send(junq_client *client, junq_circuit *circuit,
                               const junq_identity *recipient,
                               const uint8_t *message, size_t message_len,
@@ -77,6 +89,17 @@ junq_status junq_circuit_send(junq_client *client, junq_circuit *circuit,
 
 junq_status junq_circuit_send_cover(junq_client *client,
                                     junq_circuit *circuit, uint64_t now_ms);
+
+/*
+ * Sends an opaque proxy frame (junq_proxy_frame encoding, including padded/
+ * COVER frames) over a ready circuit to its exit service. The payload is
+ * delivered to the exit service's on_proxy_frame callback; COVER frames are
+ * dropped by the exit service without invoking application handlers.
+ */
+junq_status junq_circuit_send_proxy(junq_client *client,
+                                    junq_circuit *circuit,
+                                    const uint8_t *frame, size_t frame_len,
+                                    uint64_t now_ms);
 
 /* Best-effort circuit teardown; relays drop their state hop by hop. */
 junq_status junq_circuit_close(junq_client *client, junq_circuit *circuit,
@@ -121,6 +144,16 @@ junq_status junq_circuit_on_rekey_ack(junq_circuit *circuit,
 
 /* 1 after the final relay's CIRCUIT_READY has been observed. */
 int junq_circuit_is_ready(const junq_circuit *circuit);
+
+/*
+ * Unwraps a reverse-path circuit packet (magic JCR1, see circuit_wire.h)
+ * with this circuit's per-hop reverse keys in route order 0..n-1 and copies
+ * the final opaque payload (for example, a junq_proxy_frame) to out.
+ */
+junq_status junq_circuit_reverse_open(const junq_circuit *circuit,
+                                      const uint8_t *packet,
+                                      size_t packet_len, uint8_t *out,
+                                      size_t cap, size_t *out_len);
 
 #ifdef __cplusplus
 }

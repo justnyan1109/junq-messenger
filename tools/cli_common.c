@@ -157,6 +157,15 @@ int junq_cli_poll_line(char *out, size_t cap)
         return 0;
     }
     if (!_isatty(_fileno(stdin))) {
+        HANDLE in_handle = (HANDLE)_get_osfhandle(_fileno(stdin));
+        DWORD available = 0u;
+
+        if (in_handle != INVALID_HANDLE_VALUE &&
+            PeekNamedPipe(in_handle, NULL, 0u, NULL, &available, NULL)) {
+            if (available == 0u) {
+                return 0;
+            }
+        }
         if (fgets(out, (int)cap, stdin) == NULL) {
             return -1;
         }

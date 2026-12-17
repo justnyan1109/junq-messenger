@@ -1,0 +1,24 @@
+[Unit]
+Description=junq local web UI
+After=network.target
+
+[Service]
+Type=simple
+User=junq
+Group=junq
+WorkingDirectory=/opt/junq
+EnvironmentFile=-/etc/junq/web.env
+Environment=PYTHON=python3
+Environment=JUNQ_BIN_DIR=/opt/junq/bin
+ExecStart=/usr/bin/bash /opt/junq/scripts/junq-web.sh --host 127.0.0.1 --port 8080 --data /var/lib/junq/web-state.json
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/junq
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

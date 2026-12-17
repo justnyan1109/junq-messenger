@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly refresh of junq storage node seed snapshot
+
+[Timer]
+OnCalendar=hourly
+AccuracySec=5s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

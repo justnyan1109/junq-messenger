@@ -7,6 +7,7 @@
 #include "junq/crypto.h"
 #include "junq/identity.h"
 #include "junq/node_id.h"
+#include "junq/seedchain.h"
 #include "junq/status.h"
 
 #ifdef __cplusplus
@@ -87,6 +88,14 @@ junq_beacon *junq_beacon_new(const junq_beacon_config *config,
 void junq_beacon_free(junq_beacon *beacon);
 
 /*
+ * Wall-clock epoch alignment helper. For epoch_ms=15000 and Unix time now_ms
+ * the epoch is floor(now_ms / 15000), i.e. boundaries are at 15/30/45/60
+ * seconds of every minute. Returns JUNQ_ERR_INVALID for NULL/zero epoch_ms.
+ */
+junq_status junq_beacon_epoch_at(uint64_t now_ms, uint64_t epoch_ms,
+                                 uint64_t *out_epoch);
+
+/*
  * Advances the epoch state machine: starts an epoch, broadcasts the commit,
  * then the reveal at the half-epoch, and finalizes the previous epoch when
  * the clock crosses the boundary. Call it regularly from the same loop that
@@ -121,6 +130,36 @@ junq_status junq_beacon_latest_seed(const junq_beacon *beacon,
                                     int *out_fallback);
 
 uint64_t junq_beacon_current_epoch(const junq_beacon *beacon);
+
+/*
+ * Full finalized seed chain maintained by the beacon. Entries are ordered by
+ * strictly increasing epoch and linked via prev_hash/hash; finalized epochs
+ * that missed quorum are intentionally absent. history_entry copies one
+ * entry; chain_head copies the latest finalized entry.
+ */
+size_t junq_beacon_history_count(const junq_beacon *beacon);
+junq_status junq_beacon_history_entry(const junq_beacon *beacon,
+                                      size_t index,
+                                      junq_seedchain_entry *out);
+junq_status junq_beacon_chain_head(const junq_beacon *beacon,
+                                   junq_seedchain_entry *out_head);
+
+/*
+ * Imports a verified historical seed chain slice into an empty beacon
+ * (bootstrap / history sync for a fresh node). entries must start at genesis
+ * (entries[0].prev_hash is all zero), be strictly increasing and hash-linked,
+ * and end at checkpoint; checkpoint must satisfy the allowlist/threshold.
+ * On success history is populated, chain_head/seed_prev continue from the
+ * last imported entry, and seed_for_epoch() can resolve imported epochs
+ * (including hour-start storage seeds). Ring state is untouched so the beacon
+ * continues finalizing new epochs normally. Returns JUNQ_ERR_STATE if the
+ * beacon already has history or is active.
+ */
+junq_status junq_beacon_import_history(
+    junq_beacon *beacon, const junq_seedchain_entry *entries, size_t count,
+    const junq_seedchain_checkpoint *checkpoint,
+    const junq_seedchain_allowlist_entry *allowlist, size_t allowlist_count,
+    uint32_t threshold);
 
 /*
  * Mixes observed bytes (including cover cells) into the local entropy pool.

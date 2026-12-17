@@ -43,6 +43,10 @@ struct junq_beacon {
     size_t participant_count;
     junq_beacon_seed_entry ring[JUNQ_BEACON_EPOCH_RING];
     size_t ring_next;
+    junq_seedchain_entry *history;
+    size_t history_count;
+    size_t history_cap;
+    uint8_t chain_head[JUNQ_HASH_SIZE];
     uint64_t last_now_ms;
     uint64_t pending_epoch;
     size_t pending_count;
@@ -181,17 +185,56 @@ static junq_status junq_beacon_compute_seed(
     }
 }
 
-static void junq_beacon_store_seed(junq_beacon *beacon, uint64_t epoch,
-                                   const uint8_t seed[JUNQ_BEACON_SEED_SIZE],
-                                   int fallback)
+static junq_status junq_beacon_history_append(
+    junq_beacon *beacon, uint64_t epoch,
+    const uint8_t seed[JUNQ_BEACON_SEED_SIZE])
+{
+    junq_seedchain_entry entry;
+    junq_status status;
+
+    status = junq_seedchain_entry_init(&entry, epoch, seed,
+                                       beacon->chain_head);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    if (beacon->history_count == beacon->history_cap) {
+        size_t new_cap = (beacon->history_cap == 0u) ? 16u
+                                                     : beacon->history_cap * 2u;
+        junq_seedchain_entry *grown;
+
+        if (new_cap > (SIZE_MAX / sizeof(*beacon->history))) {
+            return JUNQ_ERR_NOMEM;
+        }
+        grown = (junq_seedchain_entry *)realloc(
+            beacon->history, new_cap * sizeof(*beacon->history));
+        if (grown == NULL) {
+            return JUNQ_ERR_NOMEM;
+        }
+        beacon->history = grown;
+        beacon->history_cap = new_cap;
+    }
+    beacon->history[beacon->history_count++] = entry;
+    memcpy(beacon->chain_head, entry.hash, JUNQ_HASH_SIZE);
+    return JUNQ_OK;
+}
+
+static junq_status junq_beacon_store_seed(
+    junq_beacon *beacon, uint64_t epoch,
+    const uint8_t seed[JUNQ_BEACON_SEED_SIZE], int fallback)
 {
     junq_beacon_seed_entry *entry = &beacon->ring[beacon->ring_next];
+    junq_status status;
 
+    status = junq_beacon_history_append(beacon, epoch, seed);
+    if (status != JUNQ_OK) {
+        return status;
+    }
     entry->epoch = epoch;
     memcpy(entry->seed, seed, JUNQ_BEACON_SEED_SIZE);
     entry->finalized = 1;
     entry->fallback = fallback;
     beacon->ring_next = (beacon->ring_next + 1u) % JUNQ_BEACON_EPOCH_RING;
+    return JUNQ_OK;
 }
 
 static junq_status junq_beacon_finalize(junq_beacon *beacon)
@@ -208,7 +251,11 @@ static junq_status junq_beacon_finalize(junq_beacon *beacon)
         beacon->active = 0;
         return status;
     }
-    junq_beacon_store_seed(beacon, beacon->epoch, seed, fallback);
+    status = junq_beacon_store_seed(beacon, beacon->epoch, seed, fallback);
+    if (status != JUNQ_OK) {
+        junq_secure_zero(seed, sizeof(seed));
+        return status;
+    }
     memcpy(beacon->seed_prev, seed, JUNQ_BEACON_SEED_SIZE);
     junq_secure_zero(seed, sizeof(seed));
     beacon->active = 0;
@@ -407,19 +454,36 @@ junq_beacon *junq_beacon_new(const junq_beacon_config *config,
 void junq_beacon_free(junq_beacon *beacon)
 {
     if (beacon != NULL) {
+        if (beacon->history != NULL) {
+            junq_secure_zero(beacon->history,
+                             beacon->history_cap *
+                                 sizeof(*beacon->history));
+            free(beacon->history);
+        }
         junq_secure_zero(beacon, sizeof(*beacon));
         free(beacon);
     }
+}
+
+junq_status junq_beacon_epoch_at(uint64_t now_ms, uint64_t epoch_ms,
+                                 uint64_t *out_epoch)
+{
+    if (epoch_ms == 0u || out_epoch == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    *out_epoch = now_ms / epoch_ms;
+    return JUNQ_OK;
 }
 
 junq_status junq_beacon_tick(junq_beacon *beacon, uint64_t now_ms)
 {
     uint64_t current;
 
-    if (beacon == NULL || beacon->epoch_ms == 0u) {
+    if (beacon == NULL ||
+        junq_beacon_epoch_at(now_ms, beacon->epoch_ms, &current) !=
+            JUNQ_OK) {
         return JUNQ_ERR_INVALID;
     }
-    current = now_ms / beacon->epoch_ms;
     beacon->last_now_ms = now_ms;
 
     if (!beacon->active) {
@@ -603,6 +667,20 @@ junq_status junq_beacon_seed_for_epoch(const junq_beacon *beacon,
             return JUNQ_OK;
         }
     }
+    for (i = beacon->history_count; i > 0u; i--) {
+        const junq_seedchain_entry *entry = &beacon->history[i - 1u];
+
+        if (entry->epoch == epoch) {
+            memcpy(out_seed, entry->seed, JUNQ_BEACON_SEED_SIZE);
+            if (out_fallback != NULL) {
+                *out_fallback = 0;
+            }
+            return JUNQ_OK;
+        }
+        if (entry->epoch < epoch) {
+            break;
+        }
+    }
     return JUNQ_ERR_NOT_FOUND;
 }
 
@@ -641,6 +719,85 @@ junq_status junq_beacon_latest_seed(const junq_beacon *beacon,
 uint64_t junq_beacon_current_epoch(const junq_beacon *beacon)
 {
     return (beacon != NULL) ? beacon->epoch : 0u;
+}
+
+size_t junq_beacon_history_count(const junq_beacon *beacon)
+{
+    return (beacon != NULL) ? beacon->history_count : 0u;
+}
+
+junq_status junq_beacon_history_entry(const junq_beacon *beacon,
+                                      size_t index,
+                                      junq_seedchain_entry *out)
+{
+    if (beacon == NULL || out == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (index >= beacon->history_count) {
+        return JUNQ_ERR_NOT_FOUND;
+    }
+    *out = beacon->history[index];
+    return JUNQ_OK;
+}
+
+junq_status junq_beacon_import_history(
+    junq_beacon *beacon, const junq_seedchain_entry *entries, size_t count,
+    const junq_seedchain_checkpoint *checkpoint,
+    const junq_seedchain_allowlist_entry *allowlist, size_t allowlist_count,
+    uint32_t threshold)
+{
+    static const uint8_t zero_hash[JUNQ_HASH_SIZE] = {0u};
+    junq_seedchain_entry *copy = NULL;
+    junq_status status;
+    size_t i;
+
+    if (beacon == NULL || entries == NULL || count == 0u ||
+        checkpoint == NULL || allowlist == NULL || allowlist_count == 0u ||
+        threshold == 0u) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (beacon->active || beacon->history_count != 0u) {
+        return JUNQ_ERR_STATE;
+    }
+    if (memcmp(entries[0].prev_hash, zero_hash, JUNQ_HASH_SIZE) != 0) {
+        return JUNQ_ERR_INVALID;
+    }
+    status = junq_seedchain_verify_history(
+        entries, count, entries[0].epoch, entries[0].hash, checkpoint,
+        allowlist, allowlist_count, threshold);
+    if (status != JUNQ_OK) {
+        return status;
+    }
+    copy = (junq_seedchain_entry *)calloc(count, sizeof(*copy));
+    if (copy == NULL) {
+        return JUNQ_ERR_NOMEM;
+    }
+    memcpy(copy, entries, count * sizeof(*copy));
+    free(beacon->history);
+    beacon->history = copy;
+    beacon->history_count = count;
+    beacon->history_cap = count;
+    memcpy(beacon->chain_head, entries[count - 1u].hash, JUNQ_HASH_SIZE);
+    memcpy(beacon->seed_prev, entries[count - 1u].seed,
+           JUNQ_BEACON_SEED_SIZE);
+    for (i = 0u; i < JUNQ_BEACON_EPOCH_RING; i++) {
+        memset(&beacon->ring[i], 0, sizeof(beacon->ring[i]));
+    }
+    beacon->ring_next = 0u;
+    return JUNQ_OK;
+}
+
+junq_status junq_beacon_chain_head(const junq_beacon *beacon,
+                                   junq_seedchain_entry *out_head)
+{
+    if (beacon == NULL || out_head == NULL) {
+        return JUNQ_ERR_INVALID;
+    }
+    if (beacon->history_count == 0u) {
+        return JUNQ_ERR_NOT_FOUND;
+    }
+    *out_head = beacon->history[beacon->history_count - 1u];
+    return JUNQ_OK;
 }
 
 junq_status junq_beacon_mix_entropy(junq_beacon *beacon, const void *data,

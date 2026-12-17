@@ -1,0 +1,7 @@
+[Unit]
+Description=Refresh junq storage node hour-start seed snapshot
+After=junq-storage.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/systemctl try-restart junq-storage.service
