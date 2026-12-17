@@ -405,6 +405,25 @@ static const junq_transport_ops junq_jnet_ops = {
     .destroy = junq_jnet_destroy
 };
 
+static jnet_transport_kind junq_jnet_transport_from_env(void)
+{
+    const char *value = getenv("JUNQ_TRANSPORT");
+
+    if (value == NULL || value[0] == '\0' || strcmp(value, "tcp") == 0) {
+        return JNET_TRANSPORT_TCP;
+    }
+    if (strcmp(value, "tls") == 0 && jnet_transport_has_tls()) {
+        return JNET_TRANSPORT_TLS;
+    }
+    if (strcmp(value, "udp") == 0) {
+        return JNET_TRANSPORT_UDP;
+    }
+    if (strcmp(value, "quic") == 0 && jnet_transport_has_quic()) {
+        return JNET_TRANSPORT_QUIC;
+    }
+    return JNET_TRANSPORT_TCP;
+}
+
 void junq_jnet_options_init(junq_jnet_options *options)
 {
     if (options == NULL) {
@@ -412,6 +431,7 @@ void junq_jnet_options_init(junq_jnet_options *options)
     }
     memset(options, 0, sizeof(*options));
     options->roles = JUNQ_ROLE_CLIENT;
+    options->transport = junq_jnet_transport_from_env();
 }
 
 junq_transport *junq_transport_jnet_new(const junq_jnet_options *options)
@@ -435,6 +455,9 @@ junq_transport *junq_transport_jnet_new(const junq_jnet_options *options)
         return NULL;
     }
     if (options->listen == 0 && options->listen_port != 0u) {
+        return NULL;
+    }
+    if (jnet_transport_ops_for(options->transport) == NULL) {
         return NULL;
     }
 
@@ -474,6 +497,7 @@ junq_transport *junq_transport_jnet_new(const junq_jnet_options *options)
 
     config = jnet_node_config_default(&adapter->identity);
     config.reactor = adapter->reactor;
+    config.transport = options->transport;
     config.ctx = adapter;
     config.on_channel_message = junq_jnet_on_channel;
     config.bind_any = (options->bind_any != 0) ? 1u : 0u;

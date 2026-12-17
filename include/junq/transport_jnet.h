@@ -50,6 +50,10 @@ typedef struct junq_jnet_options {
     junq_role_flags roles;
     /* 1 selects jnet's separate ironwood_mesh backend (sticky parents). */
     int use_mesh_routing;
+    /* jnet link transport for both listener and dialed peers. Defaults to
+     * JNET_TRANSPORT_TCP; junq_jnet_options_init() also honors the
+     * JUNQ_TRANSPORT=tcp|udp|quic|tls environment override. */
+    jnet_transport_kind transport;
 } junq_jnet_options;
 
 /* Fills options with client defaults: no listener, no peers, ephemeral key. */

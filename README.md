@@ -22,6 +22,8 @@
 работает через небольшой `junq_transport`-интерфейс:
 
 - `junq_transport_jnet` — основной адаптер: прямой API jnet, без SOCKS/TUN;
+  `JUNQ_TRANSPORT=tcp|udp|quic|tls` выбирает транспорт jnet-линков
+  (по умолчанию `tcp`; `tls` — TLS 1.3 outer transport из jnet);
 - `junq_transport_tcp` — dev/test адаптер;
 - позже `quic`, `tor`, `local`.
 

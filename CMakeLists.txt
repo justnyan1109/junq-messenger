@@ -188,6 +188,9 @@ if(JUNQ_BUILD_TESTS)
         target_link_libraries(test_jnet_transport PRIVATE junq_core jnet)
         junq_set_warnings(test_jnet_transport)
         add_test(NAME test_jnet_transport COMMAND test_jnet_transport)
+        add_test(NAME test_jnet_transport_tls COMMAND test_jnet_transport)
+        set_tests_properties(test_jnet_transport_tls PROPERTIES
+            ENVIRONMENT "JUNQ_TRANSPORT=tls")
     endif()
 endif()
 

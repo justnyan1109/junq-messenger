@@ -25,7 +25,27 @@ bash scripts/package.sh [OUT_DIR]   # OUT_DIR по умолчанию dist/
 Библиотека поиска бинарников в `junq_web.py` ищет `bin/` рядом с
 репозиторием/пакетом, поэтому распакованный tar.gz самодостаточен для
 Linux/WSL (нужен только `python3`; бинарники динамически линкуются с
-системной libc).
+системной libc, а при сборке с TLS-транспортом — ещё с `libssl`/`libcrypto`
+OpenSSL 3).
+
+### TLS-транспорт jnet-линков
+
+По умолчанию jnet-линки идут по TCP. Для маскировки под обычный TLS 1.3
+можно включить встроенный outer transport:
+
+```bash
+export JUNQ_TRANSPORT=tls
+export JNET_TLS_SNI=www.cloudflare.com      # необязательно
+export JNET_TLS_ALPN=h2,http/1.1             # необязательно
+# export JNET_TLS_CERT=/etc/junq/site.pem    # иначе эфемерный self-signed
+# export JNET_TLS_KEY=/etc/junq/site.key
+```
+
+`JUNQ_TRANSPORT` читается `junq_jnet_options_init()` и действует на
+`junq-node`/`junq-client` (в том числе на worker'ы веб-UI). Все узлы,
+которые должны соединяться напрямую, должны использовать одинаковый
+транспорт. Это не меняет onion/PQ-протокол `junq`: TLS защищает только
+jnet-линки между узлами.
 
 ## 2. systemd-установка (Linux)
 
@@ -42,11 +62,16 @@ sudo chown -R root:root /opt/junq
 sudo chown -R junq:junq /var/lib/junq
 ```
 
-`/etc/junq/web.env` (необязательно; можно задать `JUNQ_WEB_DATA`
-и `PYTHON`):
+`/etc/junq/web.env` (необязательно; можно задать `JUNQ_WEB_DATA`,
+`PYTHON` и параметры транспорта):
 
 ```ini
 # JUNQ_WEB_DATA=/var/lib/junq/web-state.json
+# JUNQ_TRANSPORT=tls
+# JNET_TLS_SNI=www.cloudflare.com
+# JNET_TLS_ALPN=h2,http/1.1
+# JNET_TLS_CERT=/etc/junq/site.pem
+# JNET_TLS_KEY=/etc/junq/site.key
 ```
 
 `/etc/junq/storage.env` (обязательно для storage-сервиса):
