@@ -222,6 +222,20 @@ JUNQ_API_TOKEN=jqt_... bash scripts/junq-api.sh metrics
 `JUNQ_API_TOKEN` (обязателен); для `send` третий аргумент `1` включает
 `instant`.
 
+CLI `junqctl` (C, локальный HTTP без внешних зависимостей):
+
+```bash
+junqctl --url http://127.0.0.1:8080 --token "$JUNQ_API_TOKEN" status
+junqctl --token "$JUNQ_API_TOKEN" send alexey "привет" --instant --pow-bits 1
+junqctl --token "$JUNQ_API_TOKEN" events
+junqctl --token "$JUNQ_API_TOKEN" metrics
+junqctl --cookie "junq_session=..." doctor
+```
+
+`status` без токена/cookie обращается к публичному `/api/status`; с ними —
+к `/api/state`. `--token`/`--url`/`--cookie` также читаются из
+`JUNQ_API_TOKEN`/`JUNQ_API_URL`/`JUNQ_SESSION_COOKIE`.
+
 ## 6. Проверка
 
 - `test_security.py`: смена PIN, инвалидация сессий, lockout, scope

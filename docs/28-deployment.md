@@ -15,7 +15,7 @@ bash scripts/package.sh [OUT_DIR]   # OUT_DIR по умолчанию dist/
 
 Скрипт создаёт `dist/junq-<version>-linux-<arch>/` и `.tar.gz`:
 
-- `bin/` — три бинарника;
+- `bin/` — `junq-node`, `junq-client`, `junq-seed-snapshot`, `junqctl`;
 - `tools/junq_web.py`, `web/` — веб-UI;
 - `scripts/` — `junq-web.sh/.cmd/.ps1`, `junq-storage-node.sh`,
   `junq-api.sh`, `systemd/*`;

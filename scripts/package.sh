@@ -25,7 +25,7 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/bin" "$STAGE/tools" "$STAGE/web" \
     "$STAGE/scripts/systemd" "$STAGE/docs"
 
-for bin in junq-node junq-client junq-seed-snapshot; do
+for bin in junq-node junq-client junq-seed-snapshot junqctl; do
     if [ ! -x "$BIN_DIR/$bin" ]; then
         echo "missing binary: $BIN_DIR/$bin (set JUNQ_BIN_DIR)" >&2
         exit 1

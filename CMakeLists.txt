@@ -119,6 +119,9 @@ if(JUNQ_BUILD_TOOLS)
 
     add_executable(junqctl tools/junqctl.c)
     target_link_libraries(junqctl PRIVATE junq_core)
+    if(WIN32)
+        target_link_libraries(junqctl PRIVATE ws2_32)
+    endif()
     junq_set_warnings(junqctl)
 endif()
 

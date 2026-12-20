@@ -130,7 +130,7 @@ storage и защиты от глобального наблюдателя по�
 | `src/client` | клиент, batching, cover, circuit open/send/rekey |
 | `src/circuit` | wire-форматы circuit setup/data/rekey |
 | `src/cover` | планировщик cover-ячеек |
-| `tools` | `junq-node` и `junq-client` (ручное демо); `junqctl` — заглушка |
+| `tools` | `junq-node`, `junq-client` (сеть/BS), `junqctl` (CLI над локальным REST API) |
 | `tests` | unit-тесты и полный loopback E2E |
 | `fuzz` | libFuzzer/standalone цели для парсеров |
 

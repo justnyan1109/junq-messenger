@@ -50,8 +50,10 @@
 4. **Доверие/ключи**: несколько trusted entry или явные роли entry/
    downstream, TLS-пиннинг/проверка сертификата, импорт/экспорт контактов,
    fingerprint/QR, ротация/отзыв ключей.
-5. **`junqctl`**: рабочий CLI над REST (`status`, `send`, `events`,
-   `doctor`, `metrics`).
+5. ✅ **`junqctl`**: рабочий CLI над REST (`status`, `send`, `events`,
+   `doctor`, `metrics`) с `--url`/`--token`/`--cookie`, флагами
+   `--instant`/`--cover`/`--pow-bits`/`--hops`; входит в `scripts/package.sh`
+   и проверяется `tests/test_web_api.py`.
 
 ## Этап C — продукт и UX
 

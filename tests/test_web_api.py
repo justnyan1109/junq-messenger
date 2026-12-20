@@ -29,7 +29,7 @@ def free_port() -> int:
     return port
 
 
-def find_client() -> str:
+def find_binary(name: str) -> str:
     candidates = [
         os.environ.get("JUNQ_BIN_DIR", ""),
         str(ROOT / "build-check"),
@@ -37,11 +37,15 @@ def find_client() -> str:
     ]
     for base in candidates:
         if base:
-            for name in ("junq-client", "junq-client.exe"):
-                path = pathlib.Path(base) / name
+            for suffix in ("", ".exe"):
+                path = pathlib.Path(base) / (name + suffix)
                 if path.is_file():
                     return str(path)
-    return "junq-client"
+    return name
+
+
+def find_client() -> str:
+    return find_binary("junq-client")
 
 
 def import_web():
@@ -304,6 +308,43 @@ def main() -> int:
         )
         check(guard.returncode == 2 and "--allow-remote" in guard.stderr,
               (guard.returncode, guard.stderr))
+
+        # junqctl CLI over REST: status/metrics/send/doctor.
+        ctl = find_binary("junqctl")
+        ctl_url = f"http://127.0.0.1:{port}"
+        res = subprocess.run(
+            [ctl, "--url", ctl_url, "--token", ro_token, "status"],
+            capture_output=True, text=True, timeout=10)
+        check(res.returncode == 0 and '"chats"' in res.stdout, (res.returncode,
+                                                               res.stderr))
+        res = subprocess.run(
+            [ctl, "--url", ctl_url, "--token", ro_token, "metrics"],
+            capture_output=True, text=True, timeout=10)
+        check(res.returncode == 0 and "junq_web_up 1" in res.stdout,
+              (res.returncode, res.stderr))
+        res = subprocess.run(
+            [ctl, "--url", ctl_url, "--token", rw_token, "send",
+             "alexey", "ctl-hello", "--instant", "--pow-bits", "1"],
+            capture_output=True, text=True, timeout=10)
+        check(res.returncode == 0 and '"messages"' in res.stdout,
+              (res.returncode, res.stderr))
+        res = subprocess.run(
+            [ctl, "--url", ctl_url, "--token", ro_token, "send",
+             "alexey", "denied"],
+            capture_output=True, text=True, timeout=10)
+        check(res.returncode != 0, (res.returncode, res.stdout, res.stderr))
+
+        session_cookie = None
+        for cookie in c.cj:
+            if cookie.name == "junq_session":
+                session_cookie = cookie.value
+        check(bool(session_cookie), "session cookie missing")
+        res = subprocess.run(
+            [ctl, "--url", ctl_url, "--cookie",
+             f"junq_session={session_cookie}", "doctor"],
+            capture_output=True, text=True, timeout=15)
+        check(res.returncode == 0 and '"checks"' in res.stdout,
+              (res.returncode, res.stderr))
 
         # Unit checks: expired token, interrupted-message recovery, mode.
         jw = import_web()
