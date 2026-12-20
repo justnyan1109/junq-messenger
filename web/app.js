@@ -461,6 +461,11 @@
       box.appendChild(ok);
       box.appendChild(h("div", "", `Имя: ${info.name || "—"}`));
       box.appendChild(h("code", "junq-node-id", info.node_id || "—"));
+      if (info.fingerprint) {
+        const fp = h("code", "junq-node-id", info.fingerprint);
+        fp.title = "Отпечаток профиля для сверки с контактом";
+        box.appendChild(fp);
+      }
       const sub = h("div", "");
       sub.textContent = `pub: ${info.pub_path || "—"}`;
       box.appendChild(sub);
@@ -1097,6 +1102,12 @@
     if (chat.transport === "junq") {
       statusText = `сеть junq${statusText ? " · " + statusText : ""}`;
     }
+    if (chat.contact_fingerprint) {
+      statusText += ` · FP ${chat.contact_fingerprint.slice(0, 9)}…`;
+      status.title = `Отпечаток контакта: ${chat.contact_fingerprint}`;
+    } else {
+      status.removeAttribute("title");
+    }
     status.textContent = statusText;
     status.classList.toggle("online", !!chat.online);
   }
@@ -1620,7 +1631,7 @@
       if (err.code === "bad_contact") {
         el("new-chat-error").textContent = "Node ID должен быть 64 hex-символа";
       } else if (err.code === "bad_pub_file") {
-        el("new-chat-error").textContent = "Файл junq.pub не найден";
+        el("new-chat-error").textContent = "Файл junq.pub не найден или повреждён";
       } else {
         el("new-chat-error").textContent = "Не удалось создать чат";
       }

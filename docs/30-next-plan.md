@@ -50,9 +50,10 @@
    ⏳ retention/очистка и окно >6 часов (нужна пагинация seed-истории).
 3. **Seed-history/sync**: автозагрузка истории и/или официальное решение
    оставить sync ручным; периодический BS-global worker при необходимости.
-4. **Доверие/ключи**: несколько trusted entry или явные роли entry/
-   downstream, TLS-пиннинг/проверка сертификата, импорт/экспорт контактов,
-   fingerprint/QR, ротация/отзыв ключей.
+4. **Доверие/ключи**: ✅ проверка `JQPUB1` при добавлении контакта,
+   fingerprint собственного профиля и контакта (128-бит, SHA-256 domain
+   separation) в API/UI; ⏳ несколько trusted entry/роли entry/downstream,
+   TLS-пиннинг, импорт/экспорт/QR, ротация/отзыв ключей.
 5. ✅ **`junqctl`**: рабочий CLI над REST (`status`, `send`, `events`,
    `doctor`, `metrics`) с `--url`/`--token`/`--cookie`, флагами
    `--instant`/`--cover`/`--pow-bits`/`--hops`; входит в `scripts/package.sh`

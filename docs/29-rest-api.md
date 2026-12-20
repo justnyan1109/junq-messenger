@@ -119,7 +119,7 @@
 |---|---|---|---|
 | `GET /api/chats/<id>/messages` | auth; chat-scope | `?mark_read=1` (только `full`-токен) | `{chat, messages}`; браузерная сессия сбрасывает unread и отправляет read-квитанцию `JQR1`; Bearer-токен `read` никогда не меняет состояние/квитанции, `full`-токен делает это только с `mark_read=1` |
 | `POST /api/chats/<id>/messages` | `full` (write); chat-scope | `{text, options?: {pow_bits: 0..4, hops: 1..3, cover?: bool, instant?: bool}}` | `{messages, chat}` |
-| `POST /api/chats` | `full` (write), без chat-scope | `{name, contact?: {node_id: 64 hex, pub_file: путь}}` | `{chat}` |
+| `POST /api/chats` | `full` (write), без chat-scope | `{name, contact?: {node_id: 64 hex, pub_file: путь}}` | `{chat}`; `contact` проверяется (`JQPUB1`), в чат сохраняются `sign_pk` и `fingerprint`, отпечаток виден в `contact_fingerprint` списка чатов |
 
 `options.cover` включает cover-кадры; `options.instant=true` просит relay
 не применять mix-задержку к circuit. Для демо-чатов ответ создаётся

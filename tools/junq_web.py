@@ -88,6 +88,10 @@ def make_summary(chat: dict) -> dict:
         "last_ts": int(last.get("ts", 0)) if last else 0,
         "transport": "junq" if isinstance(chat.get("contact"), dict)
         else "demo",
+        "contact_node_id": (str(chat["contact"].get("node_id", ""))
+                            if isinstance(chat.get("contact"), dict) else ""),
+        "contact_fingerprint": (str(chat["contact"].get("fingerprint", ""))
+                                if isinstance(chat.get("contact"), dict) else ""),
     }
 
 
@@ -121,6 +125,35 @@ def short_node(node_id: str) -> str:
 def relay_node_id(relay_hop: str) -> str:
     text = str(relay_hop or "").strip()
     return text.split(":", 1)[0] if ":" in text else ""
+
+
+def read_public_identity(pub_file: str) -> tuple[str, str]:
+    path = Path(str(pub_file or "")).expanduser()
+    if not path.is_file():
+        raise ValueError("bad_pub_file")
+    try:
+        raw = path.read_text(encoding="ascii", errors="strict")
+    except (OSError, UnicodeError):
+        raise ValueError("bad_pub_file")
+    lines = raw.splitlines()
+    if len(lines) < 3 or lines[0].strip() != "JQPUB1":
+        raise ValueError("bad_pub_file")
+    sign_pk = lines[1].strip().lower()
+    kem_pk = lines[2].strip().lower()
+    if (not re.fullmatch(r"[0-9a-f]+", sign_pk) or
+            not re.fullmatch(r"[0-9a-f]+", kem_pk) or
+            len(sign_pk) > 20000 or len(kem_pk) > 20000):
+        raise ValueError("bad_pub_file")
+    return sign_pk, kem_pk
+
+
+def contact_fingerprint(node_id: str, sign_pk: str) -> str:
+    digest = hashlib.sha256(
+        ("junq-contact-fingerprint-v1:" +
+         str(node_id or "").strip().lower() + ":" +
+         str(sign_pk or "").strip().lower()).encode("ascii", "ignore")
+    ).hexdigest()[:32]
+    return "-".join(digest[i:i + 4] for i in range(0, 32, 4))
 
 
 def offline_mailbox_salt(node_a: str, node_b: str) -> str:
@@ -1111,14 +1144,18 @@ class AppState:
             profile_dir = self.path.parent / junq.get("dir", "profile")
             pub_path = self.path.parent / junq.get("pub_file",
                                                    "profile/junq.pub")
+            sign_pk = str(junq.get("sign_pk", ""))
+            node_id = str(junq.get("node_id", ""))
             return {
                 "exists": True,
                 "name": junq.get("name", ""),
-                "node_id": junq.get("node_id", ""),
+                "node_id": node_id,
                 "profile_dir": str(profile_dir),
                 "pub_path": str(pub_path),
                 "created_at": int(junq.get("created_at", 0)),
-                "sign_pk": junq.get("sign_pk", ""),
+                "sign_pk": sign_pk,
+                "fingerprint": (contact_fingerprint(node_id, sign_pk)
+                                if sign_pk else ""),
                 "unlocked": unlocked,
                 "passphrase_ready": ready,
                 "binary": self.find_junq_client(),
@@ -3441,12 +3478,16 @@ class Handler(http_server.BaseHTTPRequestHandler):
                         self._send_json(400, {"error": "bad_contact"})
                         return
                     pub_path = Path(pub_file).expanduser()
-                    if not pub_path.is_file():
+                    try:
+                        sign_pk, kem_pk = read_public_identity(str(pub_path))
+                    except ValueError:
                         self._send_json(400, {"error": "bad_pub_file"})
                         return
                     contact_rec = {
                         "node_id": node_id,
                         "pub_file": str(pub_path.resolve()),
+                        "sign_pk": sign_pk,
+                        "fingerprint": contact_fingerprint(node_id, sign_pk),
                     }
             self._send_json(200, {"chat": self.app.create_chat(name, contact_rec)})
             return

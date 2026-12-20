@@ -309,6 +309,15 @@ def main() -> int:
         check(guard.returncode == 2 and "--allow-remote" in guard.stderr,
               (guard.returncode, guard.stderr))
 
+        # Contact pub file format is validated and bad files are rejected.
+        bad_pub = work / "bad.pub"
+        bad_pub.write_text("NOT-A-JUNQ-PUB\n", encoding="ascii")
+        st, d = c.call("POST", "/api/chats",
+                       {"name": "Bad", "contact": {
+                           "node_id": "0" * 64,
+                           "pub_file": str(bad_pub)}})
+        check(st == 400 and d["error"] == "bad_pub_file", (st, d))
+
         # junqctl CLI over REST: status/metrics/send/doctor.
         ctl = find_binary("junqctl")
         ctl_url = f"http://127.0.0.1:{port}"
