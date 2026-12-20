@@ -140,6 +140,7 @@
 |---|---|---|---|
 | `GET /api/junq/profile` | auth | — | `{junq}` — профиль/`node_id`/пути/статус vault |
 | `POST /api/junq/profile/create` | сессия | `{name?}` | `{junq}`; `409 profile_exists` |
+| `POST /api/junq/profile/backup` | сессия | `{}` | `{ok, path, name, bytes, created_at}` — zip профиля в `<data>/backups/` с правами `0600`; `409 profile_missing` |
 | `GET /api/junq/network` | auth | — | `{network}` — `peer`, `relay_hop`, статус worker |
 | `POST /api/junq/network` | сессия | `{peer?, relay_hop?}` | `{network}` |
 | `GET /api/junq/storage` | auth | — | `{storage}` — конфиг BS, worker, получатели |

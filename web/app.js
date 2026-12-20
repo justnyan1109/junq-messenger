@@ -454,6 +454,7 @@
   function renderJunqProfile(info) {
     const box = el("junq-profile-info");
     const button = el("junq-profile-create");
+    const backup = el("junq-profile-backup");
     box.innerHTML = "";
     if (info && info.exists) {
       const ok = h("div", "junq-profile-ok",
@@ -470,8 +471,11 @@
       sub.textContent = `pub: ${info.pub_path || "—"}`;
       box.appendChild(sub);
       button.style.display = "none";
+      backup.classList.remove("hidden");
+      backup.disabled = false;
     } else {
       button.style.display = "";
+      backup.classList.add("hidden");
       button.disabled = false;
       button.textContent = "Создать профиль junq";
       if (info && !info.binary) {
@@ -482,6 +486,33 @@
         box.appendChild(h("div", "",
           "Профиль ещё не создан. Будут сгенерированы ключи Ed25519+ML-DSA-65 и X25519+ML-KEM-768; passphrase сохранится в зашифрованном виде под вашим PIN."));
       }
+    }
+  }
+
+  async function backupJunqProfile() {
+    const button = el("junq-profile-backup");
+    button.disabled = true;
+    button.textContent = "Создаём копию…";
+    try {
+      const data = await api("/api/junq/profile/backup", {
+        method: "POST",
+        body: {},
+      });
+      const box = el("junq-profile-info");
+      const line = h("div", "", `Резервная копия: ${data.path || "—"}`);
+      line.title = data.path || "";
+      box.appendChild(line);
+      toast("Резервная копия профиля создана");
+    } catch (err) {
+      if (err.status === 401) {
+        state.authMode = "login";
+        showAuth();
+        return;
+      }
+      toast("Не удалось создать копию: " + (err.code || "ошибка"));
+    } finally {
+      button.disabled = false;
+      button.textContent = "Создать резервную копию";
     }
   }
 
@@ -1777,6 +1808,7 @@
     });
     el("settings-save").addEventListener("click", saveSettings);
     el("junq-profile-create").addEventListener("click", createJunqProfile);
+    el("junq-profile-backup").addEventListener("click", backupJunqProfile);
     el("net-save").addEventListener("click", saveNetwork);
     el("pin-change").addEventListener("click", changePin);
     el("bs-save-config").addEventListener("click", saveStorageConfig);

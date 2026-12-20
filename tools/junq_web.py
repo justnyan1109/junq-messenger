@@ -1733,6 +1733,44 @@ class AppState:
         self._schedule_offline_check()
         return self.junq_profile_public()
 
+    def backup_junq_profile(self) -> dict:
+        with self.lock:
+            junq = (self.state.get("profile") or {}).get("junq")
+            if not isinstance(junq, dict):
+                raise ValueError("profile_missing")
+            profile_dir = (self.path.parent /
+                           junq.get("dir", "profile")).resolve()
+            if (not (profile_dir / "junq.id").is_file() or
+                    not (profile_dir / "junq.pub").is_file()):
+                raise ValueError("profile_missing")
+            backups_dir = self.path.parent / "backups"
+            backups_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(backups_dir, 0o700)
+            except OSError:
+                pass
+            stamp = (time.strftime("%Y%m%d-%H%M%S", time.gmtime()) +
+                     f"-{now_ms() % 1000:03d}")
+            base = backups_dir / f"junq-profile-{stamp}"
+            archive_path = Path(shutil.make_archive(
+                str(base), "zip", root_dir=str(profile_dir.parent),
+                base_dir=profile_dir.name))
+            try:
+                os.chmod(archive_path, 0o600)
+            except OSError:
+                pass
+            size = archive_path.stat().st_size
+            created_at = now_ms()
+        self.audit("profile_backup",
+                   f"{archive_path.name} bytes={size}")
+        return {
+            "ok": True,
+            "path": str(archive_path),
+            "name": archive_path.name,
+            "bytes": size,
+            "created_at": created_at,
+        }
+
     # ---- API tokens ----
     @staticmethod
     def _token_hash(token: str) -> str:
@@ -3592,6 +3630,20 @@ class Handler(http_server.BaseHTTPRequestHandler):
                 result = self.app.check_offline_messages()
             except (ValueError, FileNotFoundError, OSError) as exc:
                 self._storage_error(exc)
+                return
+            self._send_json(200, result)
+            return
+        if path == "/api/junq/profile/backup":
+            if not self._require_session():
+                return
+            try:
+                result = self.app.backup_junq_profile()
+            except ValueError as exc:
+                status = 409 if str(exc) == "profile_missing" else 400
+                self._send_json(status, {"error": str(exc)})
+                return
+            except OSError as exc:
+                self._send_json(500, {"error": str(exc) or "backup_failed"})
                 return
             self._send_json(200, result)
             return

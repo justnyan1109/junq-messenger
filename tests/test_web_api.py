@@ -16,6 +16,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WEB = ROOT / "tools" / "junq_web.py"
@@ -309,6 +310,10 @@ def main() -> int:
         check(guard.returncode == 2 and "--allow-remote" in guard.stderr,
               (guard.returncode, guard.stderr))
 
+        # Profile backup requires an existing profile.
+        st, d = c.call("POST", "/api/junq/profile/backup", {})
+        check(st == 409 and d["error"] == "profile_missing", (st, d))
+
         # Contact pub file format is validated and bad files are rejected.
         bad_pub = work / "bad.pub"
         bad_pub.write_text("NOT-A-JUNQ-PUB\n", encoding="ascii")
@@ -390,6 +395,32 @@ def main() -> int:
         if os.name == "posix":
             mode = (unit_dir / "state.json").stat().st_mode & 0o777
             check(mode == 0o600, oct(mode))
+
+        # Profile backup packs profile/ into a 0600 zip under backups/.
+        prof = unit_dir / "profile"
+        prof.mkdir()
+        (prof / "junq.id").write_bytes(b"encrypted-identity")
+        (prof / "junq.pub").write_text("JQPUB1\n", encoding="ascii")
+        app2.state.setdefault("profile", {})["junq"] = {
+            "name": "Unit",
+            "node_id": "a" * 64,
+            "dir": "profile",
+            "pub_file": "profile/junq.pub",
+            "sign_pk": "",
+        }
+        app2.save()
+        res = app2.backup_junq_profile()
+        archive = pathlib.Path(res["path"])
+        check(res["ok"] and archive.is_file() and res["bytes"] > 0, res)
+        with zipfile.ZipFile(archive) as zf:
+            names = set(zf.namelist())
+        check("profile/junq.id" in names and "profile/junq.pub" in names,
+              names)
+        if os.name == "posix":
+            check((archive.stat().st_mode & 0o777) == 0o600,
+                  oct(archive.stat().st_mode & 0o777))
+        check(any(e.get("action") == "profile_backup"
+                  for e in app2.list_audit(20)), app2.list_audit(20))
 
         print("WEB_API_OK")
         return 0

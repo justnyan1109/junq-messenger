@@ -67,8 +67,12 @@ identity (если нужно), генерирует hour-start снапшот
   проверкой тега), и расшифровывается в память при входе по PIN;
 - после рестарта сервера профиль сохраняется, passphrase снова
   расшифровывается при вводе PIN;
-- API: `GET /api/junq/profile`, `POST /api/junq/profile/create` (требуют
-  сессию); профиль также возвращается в `GET /api/state`.
+- кнопка **«Создать резервную копию»** (и `POST /api/junq/profile/backup`)
+  упаковывает `profile/` в `<data-dir>/backups/junq-profile-<UTC>.zip` с
+  правами `0600` (каталог `0700`) и показывает путь к архиву;
+- API: `GET /api/junq/profile`, `POST /api/junq/profile/create`,
+  `POST /api/junq/profile/backup` (требуют сессию); профиль также
+  возвращается в `GET /api/state`.
 
 ## Реальная сеть junq из чата
 
