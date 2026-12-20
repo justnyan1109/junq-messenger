@@ -6,7 +6,11 @@ static const junq_pow_params junq_pow_table[] = {
     {JUNQ_POW_PARAMS_TEST, 64u, 1u, 1u, 1u},
     {JUNQ_POW_PARAMS_V0, 65536u, 10u, 4u, 1500u},
     {JUNQ_POW_PARAMS_CONTROL, 4096u, 2u, 1u, 25u},
-    {JUNQ_POW_PARAMS_ADMISSION, 16384u, 3u, 1u, 100u}
+    {JUNQ_POW_PARAMS_ADMISSION, 16384u, 3u, 1u, 100u},
+    {JUNQ_POW_PARAMS_V0_B1, 65536u, 20u, 4u, 3000u},
+    {JUNQ_POW_PARAMS_V0_B2, 65536u, 40u, 4u, 6000u},
+    {JUNQ_POW_PARAMS_V0_B3, 65536u, 80u, 4u, 12000u},
+    {JUNQ_POW_PARAMS_V0_B4, 65536u, 160u, 4u, 24000u}
 };
 
 const junq_pow_params *junq_pow_params_get(uint8_t params_id)
@@ -19,6 +23,60 @@ const junq_pow_params *junq_pow_params_get(uint8_t params_id)
         }
     }
     return NULL;
+}
+
+uint8_t junq_pow_params_id_for_bits(uint8_t bits)
+{
+    switch (bits) {
+    case 0u:
+        return JUNQ_POW_PARAMS_V0;
+    case 1u:
+        return JUNQ_POW_PARAMS_V0_B1;
+    case 2u:
+        return JUNQ_POW_PARAMS_V0_B2;
+    case 3u:
+        return JUNQ_POW_PARAMS_V0_B3;
+    case 4u:
+        return JUNQ_POW_PARAMS_V0_B4;
+    default:
+        return JUNQ_POW_BITS_INVALID;
+    }
+}
+
+uint8_t junq_pow_route_bits(uint8_t params_id)
+{
+    switch (params_id) {
+    case JUNQ_POW_PARAMS_V0:
+        return 0u;
+    case JUNQ_POW_PARAMS_V0_B1:
+        return 1u;
+    case JUNQ_POW_PARAMS_V0_B2:
+        return 2u;
+    case JUNQ_POW_PARAMS_V0_B3:
+        return 3u;
+    case JUNQ_POW_PARAMS_V0_B4:
+        return 4u;
+    default:
+        return JUNQ_POW_BITS_INVALID;
+    }
+}
+
+int junq_pow_route_params_satisfy(uint8_t required_params_id,
+                                  uint8_t ticket_params_id)
+{
+    uint8_t required_bits;
+    uint8_t ticket_bits;
+
+    if (required_params_id == JUNQ_POW_PARAMS_TEST) {
+        return ticket_params_id == JUNQ_POW_PARAMS_TEST;
+    }
+    required_bits = junq_pow_route_bits(required_params_id);
+    ticket_bits = junq_pow_route_bits(ticket_params_id);
+    if (required_bits != JUNQ_POW_BITS_INVALID &&
+        ticket_bits != JUNQ_POW_BITS_INVALID) {
+        return ticket_bits >= required_bits;
+    }
+    return required_params_id == ticket_params_id;
 }
 
 static junq_status junq_pow_material(

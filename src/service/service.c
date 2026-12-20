@@ -418,7 +418,8 @@ static junq_status junq_service_check_pow(
     if (service->beacon == NULL) {
         return junq_service_pow_fail(service, src, now_ms, JUNQ_ERR_POW);
     }
-    if (ticket->params_id != service->pow_params_id ||
+    if (!junq_pow_route_params_satisfy(service->pow_params_id,
+                                       ticket->params_id) ||
         junq_pow_params_get(ticket->params_id) == NULL) {
         return junq_service_pow_fail(service, src, now_ms, JUNQ_ERR_POW);
     }
@@ -2653,6 +2654,8 @@ junq_service *junq_service_new(const junq_service_config *config)
         (junq_roles_validate_client(config->roles) != JUNQ_OK &&
          junq_roles_validate_service(config->roles) != JUNQ_OK) ||
         (config->require_pow != 0 && config->beacon == NULL) ||
+        (config->require_pow != 0 &&
+         junq_pow_params_get(config->pow_params_id) == NULL) ||
         (config->control_pow_params_id != 0u &&
          junq_pow_params_get(config->control_pow_params_id) == NULL) ||
         config->control_pow_difficulty > JUNQ_POW_ANTISYBIL_MAX_BITS ||

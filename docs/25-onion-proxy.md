@@ -238,7 +238,8 @@ bridge + `junq_blind_service` + `junq_proxy_bridge_send_reply` через реа
   `--beacon-threshold N` для локальной федерации с одним участником.
 - `junq-client`: `--history`, `--bs-put`, `--bs-get` (`--bs local|global`,
   `--salt`/`--column`, `--bs-columns`, `--bs-hours 1|2` для чтения текущего
-  и предыдущего hour-start столбцов, `--to`, `--message`, `--trusted-entry`
+  и предыдущего hour-start столбцов, `--pow-bits 0..4`, `--instant`,
+  `--to`, `--message`, `--trusted-entry`
   для `verify_history`, `--from-epoch`, `--wait-ms`, `--cover-ms`) поверх onion
   proxy к последнему hop'у маршрута (target_id/federation_id = id узла).
   В proxy-режиме клиента работает планировщик `junq_proxy_cover`:

@@ -74,6 +74,7 @@ static void usage(void)
          "              [--column N] [--from-epoch N] [--cover-ms N]\n"
          "              [--history-out FILE] [--open-wait-ms N]\n"
          "              [--bs-columns N] [--bs-hours 1|2]\n"
+         "              [--pow-bits 0..4] [--instant]\n"
          "\n"
          "ENV must contain the identity passphrase (default JUNQ_PASS).");
 }
@@ -383,7 +384,8 @@ static int load_trusted_entry(const char *arg,
 static int send_message(const char *dir, const char *passphrase,
                         const char *peer_text, const char *const *hops,
                         size_t hop_count, const char *to_file,
-                        const char *message, uint64_t wait_ms, int instant)
+                        const char *message, uint64_t wait_ms, int instant,
+                        int pow_bits)
 {
     jnet_identity jnet_id;
     junq_identity junq_id;
@@ -469,7 +471,8 @@ static int send_message(const char *dir, const char *passphrase,
     client_config.beacon = beacon;
     junq_policy_default(&client_config.policy);
     client_config.policy.hop_count = (uint8_t)hop_count;
-    client_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
+    client_config.pow_params_id =
+        junq_pow_params_id_for_bits((uint8_t)pow_bits);
     client_config.ttl_ms = 60000u;
     client_config.instant = instant;
     client = junq_client_new(&client_config);
@@ -588,7 +591,7 @@ static int chat_mode(const char *dir, const char *passphrase,
                      size_t hop_count, const char *to_file,
                      const char *trusted_entry, const char *name,
                      const char *peer_name, const char *initial_message,
-                     int once, int instant)
+                     int once, int instant, int pow_bits)
 {
     jnet_identity jnet_id;
     junq_identity junq_id;
@@ -683,7 +686,8 @@ static int chat_mode(const char *dir, const char *passphrase,
     client_config.beacon = beacon;
     junq_policy_default(&client_config.policy);
     client_config.policy.hop_count = (uint8_t)hop_count;
-    client_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
+    client_config.pow_params_id =
+        junq_pow_params_id_for_bits((uint8_t)pow_bits);
     client_config.ttl_ms = 60000u;
     client_config.instant = instant;
     client = junq_client_new(&client_config);
@@ -1421,7 +1425,7 @@ static int proxy_mode(const char *dir, const char *passphrase,
                       uint32_t column_arg, uint64_t from_epoch,
                       uint64_t wait_ms, uint64_t cover_ms,
                       const char *history_out, uint64_t open_wait_ms,
-                      uint32_t bs_columns, uint32_t bs_hours)
+                      uint32_t bs_columns, uint32_t bs_hours, int pow_bits)
 {
     jnet_identity jnet_id;
     junq_identity junq_id;
@@ -1557,7 +1561,8 @@ static int proxy_mode(const char *dir, const char *passphrase,
     client_config.beacon = beacon;
     junq_policy_default(&client_config.policy);
     client_config.policy.hop_count = (uint8_t)hop_count;
-    client_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
+    client_config.pow_params_id =
+        junq_pow_params_id_for_bits((uint8_t)pow_bits);
     client_config.ttl_ms = 60000u;
     client = junq_client_new(&client_config);
     if (client == NULL) {
@@ -2261,6 +2266,7 @@ int main(int argc, char **argv)
     int fc_get = 0;
     int once = 0;
     int instant = 0;
+    int pow_bits = 0;
     int i;
 
     signal(SIGINT, on_signal);
@@ -2385,6 +2391,16 @@ int main(int argc, char **argv)
             wait_ms = strtoull(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--instant") == 0) {
             instant = 1;
+        } else if (strcmp(argv[i], "--pow-bits") == 0 && i + 1 < argc) {
+            char *end = NULL;
+            unsigned long value = strtoul(argv[++i], &end, 10);
+
+            if (end == argv[i] || *end != '\0' ||
+                value > JUNQ_POW_MAX_BITS) {
+                fprintf(stderr, "bad --pow-bits\n");
+                return 2;
+            }
+            pow_bits = (int)value;
         } else if (strcmp(argv[i], "--help") == 0) {
             usage();
             return 0;
@@ -2424,7 +2440,7 @@ int main(int argc, char **argv)
                               fc_get, bs_global, to_file, message, salt,
                               have_column, column_arg, from_epoch, wait_ms,
                               cover_ms, history_out, open_wait_ms,
-                              bs_columns, bs_hours);
+                              bs_columns, bs_hours, pow_bits);
         }
         if (peer == NULL || to_file == NULL || hop_count == 0u) {
             fprintf(stderr, "--send/--chat need --peer, --hop and --to\n");
@@ -2437,13 +2453,13 @@ int main(int argc, char **argv)
             }
             return chat_mode(dir, passphrase, peer, hops, hop_count,
                              to_file, trusted_entry, name, peer_name,
-                             message, once, instant);
+                             message, once, instant, pow_bits);
         }
         if (message == NULL) {
             fprintf(stderr, "--send needs --message\n");
             return 2;
         }
         return send_message(dir, passphrase, peer, hops, hop_count, to_file,
-                            message, wait_ms, instant);
+                            message, wait_ms, instant, pow_bits);
     }
 }

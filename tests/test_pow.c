@@ -52,6 +52,56 @@ int main(void)
     }
     JUNQ_TEST_CHECK(junq_pow_params_get(99u) == NULL);
 
+    /* Route difficulty family: bits 0..4 scale Argon2id iterations. */
+    JUNQ_TEST_CHECK_EQ(junq_pow_params_id_for_bits(0u), JUNQ_POW_PARAMS_V0);
+    JUNQ_TEST_CHECK_EQ(junq_pow_params_id_for_bits(1u),
+                       JUNQ_POW_PARAMS_V0_B1);
+    JUNQ_TEST_CHECK_EQ(junq_pow_params_id_for_bits(2u),
+                       JUNQ_POW_PARAMS_V0_B2);
+    JUNQ_TEST_CHECK_EQ(junq_pow_params_id_for_bits(3u),
+                       JUNQ_POW_PARAMS_V0_B3);
+    JUNQ_TEST_CHECK_EQ(junq_pow_params_id_for_bits(4u),
+                       JUNQ_POW_PARAMS_V0_B4);
+    JUNQ_TEST_CHECK_EQ(junq_pow_params_id_for_bits(5u),
+                       JUNQ_POW_BITS_INVALID);
+    for (i = 0u; i <= JUNQ_POW_MAX_BITS; i++) {
+        uint8_t id = junq_pow_params_id_for_bits((uint8_t)i);
+        const junq_pow_params *p = junq_pow_params_get(id);
+        const junq_pow_params *base =
+            junq_pow_params_get(JUNQ_POW_PARAMS_V0);
+
+        JUNQ_TEST_CHECK(p != NULL && base != NULL);
+        if (p != NULL && base != NULL) {
+            JUNQ_TEST_CHECK_EQ(junq_pow_route_bits(id), (uint8_t)i);
+            JUNQ_TEST_CHECK_EQ(p->iterations,
+                               base->iterations * (1u << i));
+            JUNQ_TEST_CHECK_EQ(p->memory_kib, base->memory_kib);
+            JUNQ_TEST_CHECK_EQ(p->lanes, base->lanes);
+            JUNQ_TEST_CHECK_EQ(p->expected_ms,
+                               base->expected_ms * (1u << i));
+        }
+    }
+    JUNQ_TEST_CHECK_EQ(junq_pow_route_bits(JUNQ_POW_PARAMS_TEST),
+                       JUNQ_POW_BITS_INVALID);
+    JUNQ_TEST_CHECK_EQ(junq_pow_route_bits(JUNQ_POW_PARAMS_CONTROL),
+                       JUNQ_POW_BITS_INVALID);
+    JUNQ_TEST_CHECK(junq_pow_route_params_satisfy(JUNQ_POW_PARAMS_TEST,
+                                                  JUNQ_POW_PARAMS_TEST));
+    JUNQ_TEST_CHECK(!junq_pow_route_params_satisfy(JUNQ_POW_PARAMS_TEST,
+                                                   JUNQ_POW_PARAMS_V0));
+    JUNQ_TEST_CHECK(!junq_pow_route_params_satisfy(JUNQ_POW_PARAMS_V0,
+                                                   JUNQ_POW_PARAMS_TEST));
+    JUNQ_TEST_CHECK(junq_pow_route_params_satisfy(JUNQ_POW_PARAMS_V0,
+                                                  JUNQ_POW_PARAMS_V0_B4));
+    JUNQ_TEST_CHECK(junq_pow_route_params_satisfy(JUNQ_POW_PARAMS_V0_B2,
+                                                  JUNQ_POW_PARAMS_V0_B3));
+    JUNQ_TEST_CHECK(!junq_pow_route_params_satisfy(JUNQ_POW_PARAMS_V0_B3,
+                                                   JUNQ_POW_PARAMS_V0_B2));
+    JUNQ_TEST_CHECK(!junq_pow_route_params_satisfy(JUNQ_POW_PARAMS_V0,
+                                                   JUNQ_POW_PARAMS_CONTROL));
+    JUNQ_TEST_CHECK(junq_pow_route_params_satisfy(JUNQ_POW_PARAMS_CONTROL,
+                                                  JUNQ_POW_PARAMS_CONTROL));
+
     JUNQ_TEST_CHECK_EQ(junq_pow_route_ticket(JUNQ_POW_PARAMS_TEST, seed,
                                              route_id, client_id, ticket),
                        JUNQ_OK);

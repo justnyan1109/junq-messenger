@@ -78,9 +78,10 @@ def pow_meta(bits: int) -> dict:
     bits = max(0, min(4, int(bits)))
     cost_ms = 1500 * (1 << bits)
     weight = 1 if bits == 0 else (1 << bits) * bits
+    params = "Argon2id V0" if bits == 0 else f"Argon2id V0×{1 << bits}"
     return {
         "bits": bits,
-        "params": "Argon2id V0",
+        "params": params,
         "cost_ms": cost_ms,
         "weight": weight,
     }
@@ -1860,7 +1861,7 @@ class AppState:
         if contact_id:
             line = "\t".join([
                 "SEND", send_id, "0", f"{contact_id}:{pub_file}",
-                payload.hex(), "AUTO", "3", "0",
+                payload.hex(), "AUTO", "3", "0", "0",
             ]) + "\n"
             default_hops = 3
         else:
@@ -2320,7 +2321,8 @@ class AppState:
                 self._save_locked()
                 summary = make_summary(chat)
                 submit_args = (chat_id, message["id"], text, contact,
-                               dict(network), cover, hops, bool(instant))
+                               dict(network), cover, hops, bool(instant),
+                               pow_bits)
             else:
                 r = route_meta(hops, cover)
                 message = {
@@ -2359,9 +2361,11 @@ class AppState:
     def _submit_real_send(self, chat_id: str, message_id: str, text: str,
                           contact: dict, network: dict, cover: bool,
                           desired_hops: int = 2,
-                          instant: bool = False) -> None:
+                          instant: bool = False,
+                          pow_bits: int = 0) -> None:
         self.sync_inbox_worker()
         desired_hops = max(1, min(3, int(desired_hops)))
+        pow_bits = max(0, min(4, int(pow_bits)))
         contact_id = str(contact.get("node_id", "")).strip()
         pub_file = str(contact.get("pub_file", ""))
         to_spec = f"{contact_id}:{pub_file}" if contact_id else pub_file
@@ -2370,7 +2374,7 @@ class AppState:
         line = "\t".join([
             "SEND", send_id, "1" if cover else "0",
             to_spec, message_hex, "AUTO", str(desired_hops),
-            "1" if instant else "0",
+            "1" if instant else "0", str(pow_bits),
         ]) + "\n"
         failure = None
         with self.inbox_lock:
@@ -2385,6 +2389,7 @@ class AppState:
                         "hops": desired_hops,
                         "cover": cover,
                         "instant": bool(instant),
+                        "pow_bits": pow_bits,
                     }
                     proc.stdin.write(line)
                     proc.stdin.flush()

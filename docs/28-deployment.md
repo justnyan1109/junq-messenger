@@ -47,6 +47,15 @@ export JNET_TLS_ALPN=h2,http/1.1             # необязательно
 транспорт. Это не меняет onion/PQ-протокол `junq`: TLS защищает только
 jnet-линки между узлами.
 
+### Параметры PoW
+
+Веб-чип «PoW» выбирает сложность route ticket `0..4` бита (Argon2id
+V0×2^bits, params id 1/4/5/6/7). Для узла-клиента можно задать значение по
+умолчанию `junq-node ... --pow-bits N`, для CLI — `junq-client ... --pow-bits
+N`. Чтобы relay проверял оплату route ticket, запустите его с
+`--require-pow 1 --pow-min-bits N` (минимум N бит; `N=0` — минимум V0);
+`JUNQ_POW_PARAMS_TEST` (id 0) при этом не принимается.
+
 ## 2. systemd-установка (Linux)
 
 Пример для `/opt/junq` и пользователя `junq`:

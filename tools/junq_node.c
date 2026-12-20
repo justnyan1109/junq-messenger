@@ -41,6 +41,7 @@ typedef struct node_send_request {
     size_t message_len;
     int cover;
     int instant;
+    uint8_t pow_bits;
     int auto_route;
     int fallback_attempted;
 } node_send_request;
@@ -82,6 +83,7 @@ typedef struct node_ctx {
     int inbox_protocol;
     int control_stdin;
     int print_envelope;
+    uint8_t pow_bits;
     uint64_t auto_ack_seq;
     uint64_t route_probe_seq;
     junq_beacon *send_beacon;
@@ -126,6 +128,8 @@ static void usage(void)
          "            [--forward-delay-min-ms N --forward-delay-max-ms N]\n"
          "            [--bs-columns N] [--bs-rows N]\n"
          "            [--forward-delay-budget-ms N]\n"
+         "            [--pow-bits 0..4] [--require-pow]\n"
+         "            [--pow-min-bits 0..4]\n"
          "\n"
          "ENV must contain the identity passphrase (default JUNQ_PASS).");
 }
@@ -381,7 +385,8 @@ static void node_send_start_next(node_ctx *node, uint64_t now_ms)
         client_config.transport = node->transport;
         client_config.beacon = node->send_beacon;
         client_config.policy = policy;
-        client_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
+        client_config.pow_params_id =
+            junq_pow_params_id_for_bits(active->req.pow_bits);
         client_config.ttl_ms = 60000u;
         client_config.instant = active->req.instant;
         active->client = junq_client_new(&client_config);
@@ -665,7 +670,8 @@ static int node_send_try_fallback(node_ctx *node, uint64_t now_ms)
     client_config.transport = node->transport;
     client_config.beacon = node->send_beacon;
     client_config.policy = policy;
-    client_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
+    client_config.pow_params_id =
+        junq_pow_params_id_for_bits(active->req.pow_bits);
     client_config.ttl_ms = 60000u;
     client_config.instant = active->req.instant;
     active->client = junq_client_new(&client_config);
@@ -878,6 +884,7 @@ static void node_send_handle_command(node_ctx *node, uint64_t now_ms,
     int cover;
     int auto_route = 0;
     int instant = 0;
+    int pow_bits = node->pow_bits;
     int desired_hops = 2;
     size_t hop_count;
     size_t i;
@@ -908,7 +915,7 @@ static void node_send_handle_command(node_ctx *node, uint64_t now_ms,
     }
     if (field_count >= 6u && strcmp(fields[5], "AUTO") == 0) {
         auto_route = 1;
-        if (field_count > 8u) {
+        if (field_count > 9u) {
             node_send_reply(id, 0, "bad_request", 0u, 0u, 0);
             return;
         }
@@ -923,7 +930,7 @@ static void node_send_handle_command(node_ctx *node, uint64_t now_ms,
             }
             desired_hops = (int)value;
         }
-        if (field_count == 8u) {
+        if (field_count >= 8u) {
             if (strcmp(fields[7], "0") == 0) {
                 instant = 0;
             } else if (strcmp(fields[7], "1") == 0) {
@@ -932,6 +939,17 @@ static void node_send_handle_command(node_ctx *node, uint64_t now_ms,
                 node_send_reply(id, 0, "bad_request", 0u, 0u, 0);
                 return;
             }
+        }
+        if (field_count == 9u) {
+            char *end = NULL;
+            long value = strtol(fields[8], &end, 10);
+
+            if (end == fields[8] || *end != '\0' || value < 0 ||
+                value > (long)JUNQ_POW_MAX_BITS) {
+                node_send_reply(id, 0, "bad_request", 0u, 0u, 0);
+                return;
+            }
+            pow_bits = (int)value;
         }
     } else if (field_count < 6u ||
                field_count > 5u + MAX_SEND_HOPS) {
@@ -971,6 +989,7 @@ static void node_send_handle_command(node_ctx *node, uint64_t now_ms,
     }
     req.auto_route = auto_route;
     req.instant = instant;
+    req.pow_bits = (uint8_t)pow_bits;
     if (have_recipient_node_id) {
         req.contact_id = recipient_node_id;
     }
@@ -1160,6 +1179,7 @@ static void node_send_auto_ack(node_ctx *node, size_t contact_index,
     req.recipient = node->contacts[contact_index].identity;
     req.contact_id = node->contacts[contact_index].node_id;
     req.auto_route = 1;
+    req.pow_bits = node->pow_bits;
     if (!node_build_auto_route(node, &req.contact_id, &req.recipient, 3,
                                &req.route)) {
         req.route.hop_count = 2u;
@@ -1696,7 +1716,8 @@ static int run_node(const char *dir, const char *passphrase, int listen,
                     const char *seed_signer, uint64_t forward_delay_min_ms,
                     uint64_t forward_delay_max_ms,
                     uint64_t forward_delay_budget_ms, uint32_t bs_columns,
-                    uint32_t bs_rows)
+                    uint32_t bs_rows, uint8_t pow_bits, int require_pow,
+                    uint8_t pow_min_bits)
 {
     jnet_identity jnet_id;
     junq_identity junq_id;
@@ -1741,6 +1762,7 @@ static int run_node(const char *dir, const char *passphrase, int listen,
     ctx.print_envelope = print_envelope;
     ctx.inbox_protocol = inbox_protocol;
     ctx.control_stdin = control_stdin;
+    ctx.pow_bits = pow_bits;
     ctx.bs_dir = bs_dir;
     for (i = 0u; i < contact_count; i++) {
         if (!node_load_contact(&ctx.contacts[i], contact_files[i])) {
@@ -1979,7 +2001,8 @@ static int run_node(const char *dir, const char *passphrase, int listen,
     service_config.identity = &junq_id;
     service_config.transport = mesh_transport;
     service_config.roles = JUNQ_ROLE_RELAY;
-    service_config.require_pow = 0;
+    service_config.require_pow = require_pow ? 1 : 0;
+    service_config.pow_params_id = junq_pow_params_id_for_bits(pow_min_bits);
     service_config.beacon = beacon;
     if (advertise_port != 0u) {
         service_config.advertise_host = advertise_host;
@@ -2295,7 +2318,10 @@ int main(int argc, char **argv)
     uint32_t beacon_threshold = 0u;
     uint32_t bs_columns = 0u;
     uint32_t bs_rows = 0u;
+    uint8_t pow_bits = 0u;
+    uint8_t pow_min_bits = 0u;
     uint16_t listen_port = 0u;
+    int require_pow = 0;
     int init = 0;
     int run = 0;
     int listen = 0;
@@ -2429,11 +2455,37 @@ int main(int argc, char **argv)
                 return 2;
             }
             sync_interval_ms = (uint64_t)value;
+        } else if (strcmp(argv[i], "--pow-bits") == 0 && i + 1 < argc) {
+            char *end = NULL;
+            unsigned long value = strtoul(argv[++i], &end, 10);
+
+            if (end == argv[i] || *end != '\0' ||
+                value > JUNQ_POW_MAX_BITS) {
+                fprintf(stderr, "bad --pow-bits\n");
+                return 2;
+            }
+            pow_bits = (uint8_t)value;
+        } else if (strcmp(argv[i], "--pow-min-bits") == 0 && i + 1 < argc) {
+            char *end = NULL;
+            unsigned long value = strtoul(argv[++i], &end, 10);
+
+            if (end == argv[i] || *end != '\0' ||
+                value > JUNQ_POW_MAX_BITS) {
+                fprintf(stderr, "bad --pow-min-bits\n");
+                return 2;
+            }
+            pow_min_bits = (uint8_t)value;
         } else if (strcmp(argv[i], "--print-envelope") == 0) {
             print_envelope = 1;
         } else if (strcmp(argv[i], "--require-pow") == 0 && i + 1 < argc) {
-            if (strcmp(argv[++i], "0") != 0) {
-                fprintf(stderr, "demo node only supports --require-pow 0\n");
+            const char *value = argv[++i];
+
+            if (strcmp(value, "0") == 0) {
+                require_pow = 0;
+            } else if (strcmp(value, "1") == 0) {
+                require_pow = 1;
+            } else {
+                fprintf(stderr, "bad --require-pow (want 0 or 1)\n");
                 return 2;
             }
         } else if (strcmp(argv[i], "--help") == 0) {
@@ -2468,6 +2520,7 @@ int main(int argc, char **argv)
                         beacon_threshold, sync_peers, sync_peer_count,
                         sync_interval_ms, seed_history_path, seed_signer,
                         forward_delay_min_ms, forward_delay_max_ms,
-                        forward_delay_budget_ms, bs_columns, bs_rows);
+                        forward_delay_budget_ms, bs_columns, bs_rows,
+                        pow_bits, require_pow, pow_min_bits);
     }
 }

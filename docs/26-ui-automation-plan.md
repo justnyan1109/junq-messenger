@@ -134,8 +134,13 @@ passphrase ключом от PIN), реальные сетевые контак�
    - ✅ реальные hop-id/peer в деталях доставки: `route.path` с ролями
      `relay`/`exit`, сокращённые id и полный id в tooltip, `from` для
      входящих;
-   - ⏳ PoW-сложность из чипов (сейчас PoW-чип — метаданные, route ticket
-     использует тестовые параметры);
+   - ✅ PoW-сложность из чипов: `pow_bits 0..4` из UI → `SEND ... AUTO
+     hops instant pow_bits` → `junq_pow_params_id_for_bits()` → route
+     ticket с `Argon2id V0×2^bits` (params id 1/4/5/6/7); relay-политика
+     `--require-pow 1 --pow-min-bits N` принимает уровень ≥ N; CLI
+     `junq-client --pow-bits`, метаданные/этапы показывают `V0×2^bits`;
+     unit `test_pow` (mapping/satisfy, 47 ctest), live: relay с
+     `--require-pow` принимает сообщения, время отправки растёт с битами;
    - ✅ мгновенный режим по запросу клиента: чип «Мгновенно» → флаг
      circuit setup / onion cell → relay форвардит setup/data/reverse/return
      без mix-задержки; обычный режим оставляет задержку на политику relay;
