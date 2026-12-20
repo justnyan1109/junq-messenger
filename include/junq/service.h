@@ -201,6 +201,12 @@ typedef struct junq_service_config {
      */
     uint64_t forward_delay_budget_ms;
     int disable_forward_delay;
+    /*
+     * When non-zero, ignore client instant flags: setup/data/reverse/return
+     * cells are forwarded through the regular delay policy. Zero preserves
+     * the client-requested zero-delay path.
+     */
+    int disable_instant;
     junq_clock clock;              /* zero-initialized => system clock */
     junq_service_envelope_fn on_envelope;
     junq_service_proxy_fn on_proxy_frame;

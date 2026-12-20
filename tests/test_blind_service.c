@@ -348,7 +348,32 @@ int main(void)
     JUNQ_TEST_CHECK(reply.result != JUNQ_OK);
 
     /* First-contact flow: service salt record in unsalted column +
-     * content record in salted column. */
+     * content record in salted column. Pick a salt whose column differs
+     * from the unsalted recipient column so the record-count assertions
+     * below are deterministic even when the KDF hashes collide. */
+    {
+        uint32_t pk_col = 0u;
+        int distinct = 0;
+
+        JUNQ_TEST_CHECK_EQ(junq_storage_column_for_pk(
+                               &params, seed_hour, recipient.kem_pk, &pk_col),
+                           JUNQ_OK);
+        for (i = 0u; i < 36u; i++) {
+            uint32_t salt_col = 0u;
+
+            salt[sizeof(salt) - 2u] = (uint8_t)(
+                (i < 10u) ? ('0' + i) : ('a' + (i - 10u)));
+            JUNQ_TEST_CHECK_EQ(junq_storage_column_for_salt(
+                                   &params, seed_hour, salt, sizeof(salt) - 1u,
+                                   &salt_col),
+                               JUNQ_OK);
+            if (salt_col != pk_col) {
+                distinct = 1;
+                break;
+            }
+        }
+        JUNQ_TEST_CHECK(distinct);
+    }
     JUNQ_TEST_CHECK_EQ(junq_blind_first_contact_seal(
                            &params, seed_hour, created_at_ms, 1u,
                            recipient.kem_pk, salt, sizeof(salt) - 1u,

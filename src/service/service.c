@@ -119,6 +119,7 @@ struct junq_service {
     junq_beacon *beacon;
     uint8_t pow_params_id;
     int require_pow;
+    int disable_instant;
     uint8_t control_pow_params_id;
     uint8_t control_pow_difficulty;
     uint32_t allowed_cell_sizes;
@@ -285,7 +286,8 @@ static junq_status junq_service_forward(junq_service *service,
 
     if ((service->forward_delay_budget_ms == 0u &&
          service->forward_delay_max_ms == 0u) ||
-        channel == JUNQ_CHANNEL_CONTROL || instant != 0) {
+        channel == JUNQ_CHANNEL_CONTROL ||
+        (instant != 0 && service->disable_instant == 0)) {
         return junq_transport_send(service->transport, dst, channel, data,
                                    len);
     }
@@ -2677,6 +2679,7 @@ junq_service *junq_service_new(const junq_service_config *config)
     service->beacon = config->beacon;
     service->pow_params_id = config->pow_params_id;
     service->require_pow = (config->require_pow != 0) ? 1 : 0;
+    service->disable_instant = (config->disable_instant != 0) ? 1 : 0;
     service->control_pow_params_id =
         config->control_pow_params_id != 0u
             ? config->control_pow_params_id

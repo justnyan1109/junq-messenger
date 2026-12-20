@@ -203,6 +203,85 @@ int main(void)
             JUNQ_ERR_INVALID);
     }
 
+    /* Relay with disable_instant ignores the client instant request. */
+    {
+        junq_loopback_net *dnet = junq_loopback_net_new(3u);
+        junq_transport *dtrans[2] = {NULL, NULL};
+        junq_service *dservices[2] = {NULL, NULL};
+        junq_policy dpolicy;
+        junq_onion_route droute;
+
+        JUNQ_TEST_CHECK(dnet != NULL);
+        if (dnet != NULL) {
+            memset(&droute, 0, sizeof(droute));
+            for (i = 0u; i < 2u; i++) {
+                junq_service_config config;
+
+                dtrans[i] = junq_loopback_transport_new(dnet, &ids[i],
+                                                        JUNQ_ROLE_RELAY);
+                JUNQ_TEST_CHECK(dtrans[i] != NULL);
+                memset(&config, 0, sizeof(config));
+                config.identity = &identities[i];
+                config.transport = dtrans[i];
+                config.roles = JUNQ_ROLE_RELAY;
+                config.clock = clock;
+                if (i == 0u) {
+                    config.disable_instant = 1;
+                } else {
+                    config.on_envelope = on_envelope;
+                    config.ctx = &ctx;
+                }
+                dservices[i] = junq_service_new(&config);
+                JUNQ_TEST_CHECK(dservices[i] != NULL);
+            }
+            if (dtrans[0] != NULL && dtrans[1] != NULL &&
+                dservices[0] != NULL && dservices[1] != NULL) {
+                junq_policy_default(&dpolicy);
+                dpolicy.hop_count = 2u;
+                droute.hop_count = 2u;
+                droute.hops[0] = route.hops[0];
+                droute.hops[1] = route.hops[1];
+                {
+                    uint8_t envelope[JUNQ_ENVELOPE_MAX_SIZE];
+                    size_t envelope_len = junq_policy_envelope_size(&dpolicy);
+                    junq_cell cell;
+                    uint64_t before =
+                        junq_service_stats_get(dservices[0])->delayed;
+
+                    JUNQ_TEST_CHECK_EQ(junq_random(envelope, envelope_len),
+                                       JUNQ_OK);
+                    envelope[0] = JUNQ_ENVELOPE_VERSION;
+                    envelope[1] = (uint8_t)dpolicy.e2e_kem;
+                    envelope[2] = (uint8_t)dpolicy.e2e_sig;
+                    envelope[3] = (uint8_t)JUNQ_ENVELOPE_DATA;
+                    JUNQ_TEST_CHECK_EQ(
+                        junq_onion_build_ex(&droute, &dpolicy, envelope,
+                                            envelope_len, NULL,
+                                            JUNQ_CELL_FLAG_INSTANT, &cell),
+                        JUNQ_OK);
+                    ctx.count = 0u;
+                    JUNQ_TEST_CHECK_EQ(
+                        junq_service_on_cell(dservices[0], &sender_id,
+                                             cell.bytes, cell.len, 6200u),
+                        JUNQ_OK);
+                    JUNQ_TEST_CHECK_EQ(
+                        junq_service_stats_get(dservices[0])->delayed,
+                        before + 1u);
+                    JUNQ_TEST_CHECK_EQ(ctx.count, 0u);
+                }
+            }
+            for (i = 0u; i < 2u; i++) {
+                if (dservices[i] != NULL) {
+                    junq_service_free(dservices[i]);
+                }
+                if (dtrans[i] != NULL) {
+                    junq_transport_destroy(dtrans[i]);
+                }
+            }
+            junq_loopback_net_free(dnet);
+        }
+    }
+
     /* Invalid explicit delay configuration is rejected. */
     {
         junq_service_config config;

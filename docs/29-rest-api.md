@@ -88,6 +88,13 @@
   на 60 секунд (`429 login_locked`, `retry_after_ms`).
 - Тело JSON-запроса ограничено 1 MiB (`MAX_BODY`); `Content-Type:
   application/json`.
+- POST-запросы с чужим `Origin` или `Sec-Fetch-Site: cross-site`
+  отклоняются (`403 csrf_origin`). Ответы содержат `X-Content-Type-Options:
+  nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` и CSP.
+- Сервер по умолчанию слушает только loopback; привязка к не-loopback
+  адресу требует явного `--allow-remote` и предупреждает, что локальный
+  API не является сетевым шлюзом. `web-state.json` и файлы профиля
+  сохраняются с правами `0600`/каталог `0700` (POSIX).
 
 ## 3. Эндпоинты
 
@@ -110,7 +117,7 @@
 
 | Метод и путь | Доступ | Тело / параметры | Ответ |
 |---|---|---|---|
-| `GET /api/chats/<id>/messages` | auth; chat-scope | — | `{chat, messages}`; сбрасывает unread и для входящих сетевых сообщений отправляет read-квитанцию `JQR1` |
+| `GET /api/chats/<id>/messages` | auth; chat-scope | `?mark_read=1` (только `full`-токен) | `{chat, messages}`; браузерная сессия сбрасывает unread и отправляет read-квитанцию `JQR1`; Bearer-токен `read` никогда не меняет состояние/квитанции, `full`-токен делает это только с `mark_read=1` |
 | `POST /api/chats/<id>/messages` | `full` (write); chat-scope | `{text, options?: {pow_bits: 0..4, hops: 1..3, cover?: bool, instant?: bool}}` | `{messages, chat}` |
 | `POST /api/chats` | `full` (write), без chat-scope | `{name, contact?: {node_id: 64 hex, pub_file: путь}}` | `{chat}` |
 

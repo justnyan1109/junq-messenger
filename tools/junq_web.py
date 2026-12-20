@@ -12,6 +12,7 @@ import atexit
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import mimetypes
 import os
@@ -26,7 +27,7 @@ import threading
 import time
 from http import cookies, server as http_server
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 PIN_RE = re.compile(r"^\d{4,8}$")
 PBKDF2_ITERATIONS = 120_000
@@ -38,8 +39,24 @@ LOGIN_LOCKOUT_MS = 60 * 1000
 AUTOLOCK_OPTIONS = (0, 1, 5, 15, 30)
 AUDIT_LIMIT = 200
 OFFLINE_FALLBACK_MS = 8000
-API_RATE_BURST = 240.0
-API_RATE_WINDOW_MS = 10_000
+def _env_positive_float(name: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(name, ""))
+        return value if value > 0 else default
+    except ValueError:
+        return default
+
+
+def _env_positive_int(name: str, default: int) -> int:
+    try:
+        value = int(os.environ.get(name, ""))
+        return value if value > 0 else default
+    except ValueError:
+        return default
+
+
+API_RATE_BURST = _env_positive_float("JUNQ_WEB_RATE_BURST", 240.0)
+API_RATE_WINDOW_MS = _env_positive_int("JUNQ_WEB_RATE_WINDOW_MS", 10_000)
 API_RATE_REFILL_PER_MS = API_RATE_BURST / API_RATE_WINDOW_MS
 TOKEN_TTL_MAX_DAYS = 365
 JUNQ_WEB_VERSION = "0.1"
@@ -354,7 +371,7 @@ def decrypt_vault_secret(record: dict, key: bytes) -> str | None:
 
 
 class AppState:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, reconcile: bool = True):
         self.path = path
         self.lock = threading.RLock()
         self.sessions: dict[str, int] = {}
@@ -372,6 +389,7 @@ class AppState:
         self.inbox_contact_chats: list[str] = []
         self.pending_sends: dict[str, dict] = {}
         self.storage_lock = threading.Lock()
+        self._offline_check_lock = threading.Lock()
         self._offline_check_pending = False
         self.offline_inflight: set[tuple[str, str]] = set()
         self._worker_restart_timer: threading.Timer | None = None
@@ -379,6 +397,36 @@ class AppState:
         self._api_rate: dict[str, tuple[float, int]] = {}
         self.rate_limited_count = 0
         self.state = self._load()
+        if reconcile:
+            self._reconcile_interrupted_messages()
+
+    def _reconcile_interrupted_messages(self) -> None:
+        changed = False
+        with self.lock:
+            for chat in self.state.get("chats", []):
+                for msg in chat.get("messages", []):
+                    if (msg.get("out") and msg.get("transport") == "junq"
+                            and msg.get("status") == "sent"):
+                        msg["status"] = "failed"
+                        msg["interrupted"] = True
+                        stages = msg.setdefault("stages", [])
+                        if not any(s.get("key") == "interrupted"
+                                   for s in stages):
+                            stages.append({
+                                "key": "interrupted",
+                                "label": "Отправка прервана",
+                                "detail": (
+                                    "веб-сервер был перезапущен до "
+                                    "подтверждения доставки; отправьте "
+                                    "сообщение повторно"
+                                ),
+                                "ts": now_ms(),
+                            })
+                        changed = True
+            if changed:
+                self._save_locked()
+                self.audit("interrupted_messages_recovered",
+                           "stale sent messages marked failed")
 
     def _load(self) -> dict:
         if self.path.exists():
@@ -409,6 +457,10 @@ class AppState:
             json.dump(self.state, f, ensure_ascii=False, indent=2)
             f.flush()
             os.fsync(f.fileno())
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
         os.replace(tmp, self.path)
 
     def save(self) -> None:
@@ -1571,6 +1623,13 @@ class AppState:
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip()
             raise RuntimeError(f"junq_client_failed: {detail[:400]}")
+        try:
+            os.chmod(profile_dir, 0o700)
+            for entry in profile_dir.iterdir():
+                if entry.is_file():
+                    os.chmod(entry, 0o600)
+        except OSError:
+            pass
         node_id = ""
         sign_pk = ""
         for line in (proc.stdout or "").splitlines():
@@ -1818,7 +1877,8 @@ class AppState:
                     return chat
         return None
 
-    def open_chat(self, chat_id: str) -> tuple[dict | None, list[dict]]:
+    def open_chat(self, chat_id: str, mark_read: bool = True
+                  ) -> tuple[dict | None, list[dict]]:
         targets: list[tuple[str, str, bool]] = []
         contact = None
         network = None
@@ -1826,12 +1886,13 @@ class AppState:
             chat = self.find_chat(chat_id)
             if chat is None:
                 return None, []
-            if int(chat.get("unread", 0)) != 0:
+            if mark_read and int(chat.get("unread", 0)) != 0:
                 chat["unread"] = 0
                 self._save_locked()
             chat_contact = chat.get("contact")
             junq = (self.state.get("profile") or {}).get("junq")
-            if isinstance(chat_contact, dict) and isinstance(junq, dict):
+            if (mark_read and isinstance(chat_contact, dict) and
+                    isinstance(junq, dict)):
                 net = junq.get("network")
                 if isinstance(net, dict) and net.get("peer") and \
                         net.get("relay_hop"):
@@ -2116,6 +2177,10 @@ class AppState:
                                   dict(network))
 
     def check_offline_messages(self) -> dict:
+        with self._offline_check_lock:
+            return self._check_offline_messages_locked()
+
+    def _check_offline_messages_locked(self) -> dict:
         with self.lock:
             junq = (self.state.get("profile") or {}).get("junq")
             if not isinstance(junq, dict):
@@ -2852,6 +2917,20 @@ class Handler(http_server.BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:  # quieter logs
         print("[web] " + (fmt % args))
 
+    def end_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy",
+                         "camera=(), microphone=(), geolocation=()")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; "
+            "style-src 'self' 'unsafe-inline'; script-src 'self'; "
+            "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+        )
+        super().end_headers()
+
     @property
     def app(self) -> AppState:
         return self.server.app  # type: ignore[attr-defined]
@@ -2940,11 +3019,29 @@ class Handler(http_server.BaseHTTPRequestHandler):
                 {"Retry-After": str(retry_s)},
             )
             return False
+        if method != "GET":
+            site = self.headers.get("Sec-Fetch-Site", "")
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host", "")
+            if (site and site not in ("same-origin", "none")) or (
+                    origin and host and
+                    urlparse(origin).netloc.lower() != host.lower()):
+                self._send_json(403, {"error": "csrf_origin"})
+                return False
         record = self._auth_token_record()
         if record is not None and method not in record.get("methods", []):
             self._send_json(403, {"error": "method_forbidden"})
             return False
         return True
+
+    def _chat_mark_read(self, query: dict) -> bool:
+        if self._is_session_authed():
+            return True
+        record = self._auth_token_record()
+        if record is None or record.get("scope") != "full":
+            return False
+        values = query.get("mark_read", [])
+        return bool(values and str(values[-1]).lower() in ("1", "true", "yes"))
 
     def _is_authed(self) -> bool:
         return self._auth_scope() is not None
@@ -3046,7 +3143,9 @@ class Handler(http_server.BaseHTTPRequestHandler):
             self.app.unsubscribe(q)
 
     def do_GET(self) -> None:
-        path = urlparse(self.path).path
+        parsed_request = urlparse(self.path)
+        path = parsed_request.path
+        query = parse_qs(parsed_request.query)
         if path.startswith("/api/") and not self._check_api_request("GET"):
             return
         if path == "/api/events":
@@ -3129,7 +3228,8 @@ class Handler(http_server.BaseHTTPRequestHandler):
             if allowed_chats is not None and m.group(1) not in allowed_chats:
                 self._send_json(403, {"error": "chat_forbidden"})
                 return
-            chat, messages = self.app.open_chat(m.group(1))
+            chat, messages = self.app.open_chat(
+                m.group(1), mark_read=self._chat_mark_read(query))
             if chat is None:
                 self._send_json(404, {"error": "not_found"})
                 return
@@ -3539,9 +3639,27 @@ def main() -> int:
                         help="path to web assets (default: ../web)")
     parser.add_argument("--junq-client", default=None,
                         help="path to junq-client binary")
+    parser.add_argument("--allow-remote", action="store_true",
+                        help="allow binding to a non-loopback address")
     parser.add_argument("--doctor", action="store_true",
                         help="print diagnostics and exit")
     args = parser.parse_args()
+
+    host_is_loopback = args.host in ("localhost", "")
+    if not host_is_loopback:
+        try:
+            host_is_loopback = ipaddress.ip_address(args.host).is_loopback
+        except ValueError:
+            host_is_loopback = False
+    if not args.doctor and not host_is_loopback and not args.allow_remote:
+        print("refusing to bind non-loopback host "
+              f"{args.host!r}; pass --allow-remote to override",
+              file=sys.stderr)
+        return 2
+    if not args.doctor and not host_is_loopback and args.allow_remote:
+        print("warning: binding non-loopback host; local API is not a "
+              "network gateway, use a TLS reverse proxy/firewall",
+              file=sys.stderr)
 
     root = Path(__file__).resolve().parent.parent
     web_dir = Path(args.web_dir).resolve() if args.web_dir else root / "web"
@@ -3549,7 +3667,7 @@ def main() -> int:
         print(f"web assets not found in {web_dir}")
         return 1
 
-    app = AppState(Path(args.data).resolve())
+    app = AppState(Path(args.data).resolve(), reconcile=not args.doctor)
     app.junq_client_override = args.junq_client
     if args.doctor:
         report = app.doctor_report(web_dir, runtime=False)

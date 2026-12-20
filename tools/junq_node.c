@@ -129,7 +129,7 @@ static void usage(void)
          "            [--bs-columns N] [--bs-rows N]\n"
          "            [--forward-delay-budget-ms N]\n"
          "            [--pow-bits 0..4] [--require-pow]\n"
-         "            [--pow-min-bits 0..4]\n"
+         "            [--pow-min-bits 0..4] [--allow-instant 0|1]\n"
          "\n"
          "ENV must contain the identity passphrase (default JUNQ_PASS).");
 }
@@ -1717,7 +1717,7 @@ static int run_node(const char *dir, const char *passphrase, int listen,
                     uint64_t forward_delay_max_ms,
                     uint64_t forward_delay_budget_ms, uint32_t bs_columns,
                     uint32_t bs_rows, uint8_t pow_bits, int require_pow,
-                    uint8_t pow_min_bits)
+                    uint8_t pow_min_bits, int allow_instant)
 {
     jnet_identity jnet_id;
     junq_identity junq_id;
@@ -2003,6 +2003,7 @@ static int run_node(const char *dir, const char *passphrase, int listen,
     service_config.roles = JUNQ_ROLE_RELAY;
     service_config.require_pow = require_pow ? 1 : 0;
     service_config.pow_params_id = junq_pow_params_id_for_bits(pow_min_bits);
+    service_config.disable_instant = allow_instant ? 0 : 1;
     service_config.beacon = beacon;
     if (advertise_port != 0u) {
         service_config.advertise_host = advertise_host;
@@ -2322,6 +2323,7 @@ int main(int argc, char **argv)
     uint8_t pow_min_bits = 0u;
     uint16_t listen_port = 0u;
     int require_pow = 0;
+    int allow_instant = 1;
     int init = 0;
     int run = 0;
     int listen = 0;
@@ -2488,6 +2490,18 @@ int main(int argc, char **argv)
                 fprintf(stderr, "bad --require-pow (want 0 or 1)\n");
                 return 2;
             }
+        } else if (strcmp(argv[i], "--allow-instant") == 0 &&
+                   i + 1 < argc) {
+            const char *value = argv[++i];
+
+            if (strcmp(value, "0") == 0) {
+                allow_instant = 0;
+            } else if (strcmp(value, "1") == 0) {
+                allow_instant = 1;
+            } else {
+                fprintf(stderr, "bad --allow-instant (want 0 or 1)\n");
+                return 2;
+            }
         } else if (strcmp(argv[i], "--help") == 0) {
             usage();
             return 0;
@@ -2521,6 +2535,6 @@ int main(int argc, char **argv)
                         sync_interval_ms, seed_history_path, seed_signer,
                         forward_delay_min_ms, forward_delay_max_ms,
                         forward_delay_budget_ms, bs_columns, bs_rows,
-                        pow_bits, require_pow, pow_min_bits);
+                        pow_bits, require_pow, pow_min_bits, allow_instant);
     }
 }
