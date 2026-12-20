@@ -38,6 +38,10 @@ LOGIN_LOCKOUT_MS = 60 * 1000
 AUTOLOCK_OPTIONS = (0, 1, 5, 15, 30)
 AUDIT_LIMIT = 200
 OFFLINE_FALLBACK_MS = 8000
+API_RATE_BURST = 240.0
+API_RATE_WINDOW_MS = 10_000
+API_RATE_REFILL_PER_MS = API_RATE_BURST / API_RATE_WINDOW_MS
+TOKEN_TTL_MAX_DAYS = 365
 JUNQ_WEB_VERSION = "0.1"
 
 
@@ -371,6 +375,8 @@ class AppState:
         self.offline_inflight: set[tuple[str, str]] = set()
         self._worker_restart_timer: threading.Timer | None = None
         self._worker_restart_generation = 0
+        self._api_rate: dict[str, tuple[float, int]] = {}
+        self.rate_limited_count = 0
         self.state = self._load()
 
     def _load(self) -> dict:
@@ -1601,19 +1607,81 @@ class AppState:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
     @staticmethod
-    def _token_public(record: dict) -> dict:
+    def _token_methods(record: dict) -> list[str]:
+        methods = record.get("methods")
+        if not isinstance(methods, list) or not methods:
+            return ["GET", "POST"]
+        clean = []
+        for method in methods:
+            text = str(method).upper()
+            if text in ("GET", "POST") and text not in clean:
+                clean.append(text)
+        return clean or ["GET", "POST"]
+
+    @classmethod
+    def _token_public(cls, record: dict) -> dict:
+        expires_at = int(record.get("expires_at", 0) or 0)
+        chats = record.get("chats")
         return {
             "id": record.get("id"),
             "label": record.get("label", ""),
             "prefix": record.get("prefix", ""),
             "scope": record.get("scope", "full"),
             "created_at": int(record.get("created_at", 0)),
+            "expires_at": expires_at,
+            "expired": bool(expires_at and now_ms() >= expires_at),
+            "chats": list(chats) if isinstance(chats, list) else [],
+            "methods": cls._token_methods(record),
         }
 
-    def create_api_token(self, label: str,
-                         scope: str = "full") -> tuple[str, dict]:
+    def create_api_token(self, label: str, scope: str = "full",
+                         ttl_days: int = 0,
+                         chats: list[str] | None = None,
+                         methods: list[str] | None = None) -> tuple[str, dict]:
         if scope not in ("full", "read"):
             raise ValueError("bad_scope")
+        if isinstance(ttl_days, bool):
+            raise ValueError("bad_ttl")
+        try:
+            ttl_days = int(ttl_days or 0)
+        except (TypeError, ValueError):
+            raise ValueError("bad_ttl")
+        if ttl_days < 0 or ttl_days > TOKEN_TTL_MAX_DAYS:
+            raise ValueError("bad_ttl")
+        if chats is None:
+            clean_chats: list[str] = []
+        else:
+            if not isinstance(chats, (list, tuple)) or len(chats) > 100:
+                raise ValueError("bad_chat_scope")
+            with self.lock:
+                existing = {
+                    str(c.get("id", "")) for c in self.state.get("chats", [])
+                }
+            clean_chats = []
+            for chat_id in chats:
+                text = str(chat_id or "").strip()
+                if (not re.fullmatch(r"[A-Za-z0-9_\-]{1,64}", text) or
+                        text not in existing):
+                    raise ValueError("bad_chat_scope")
+                if text not in clean_chats:
+                    clean_chats.append(text)
+        if methods is None:
+            clean_methods = ["GET", "POST"]
+        else:
+            if not isinstance(methods, (list, tuple)):
+                raise ValueError("bad_methods")
+            clean_methods = []
+            for method in methods:
+                text = str(method or "").upper()
+                if text not in ("GET", "POST"):
+                    raise ValueError("bad_methods")
+                if text not in clean_methods:
+                    clean_methods.append(text)
+            if not clean_methods:
+                raise ValueError("bad_methods")
+        created_at = now_ms()
+        expires_at = (created_at + ttl_days * 86400 * 1000
+                      if ttl_days > 0 else 0)
         token = "jqt_" + secrets.token_urlsafe(24)
         record = {
             "id": new_id("tok"),
@@ -1621,12 +1689,17 @@ class AppState:
             "prefix": token[:12],
             "scope": scope,
             "token_hash": self._token_hash(token),
-            "created_at": now_ms(),
+            "created_at": created_at,
+            "expires_at": expires_at,
+            "chats": clean_chats,
+            "methods": clean_methods,
         }
         with self.lock:
             self.state.setdefault("api_tokens", []).append(record)
             self._save_locked()
-        self.audit("token_created", f"{label} · {scope}")
+        self.audit("token_created",
+                   f"{label} · {scope} · methods={','.join(clean_methods)} "
+                   f"· chats={len(clean_chats) or 'all'} · ttl={ttl_days}d")
         return token, self._token_public(record)
 
     def list_api_tokens(self) -> list[dict]:
@@ -1645,16 +1718,58 @@ class AppState:
                     return True
         return False
 
-    def verify_api_token(self, token: str | None) -> str | None:
+    def verify_api_token_record(self, token: str | None) -> dict | None:
         if not token:
             return None
         digest = self._token_hash(token)
         with self.lock:
             tokens = list(self.state.get("api_tokens", []))
+        now = now_ms()
         for record in tokens:
-            if hmac.compare_digest(record.get("token_hash", ""), digest):
-                return str(record.get("scope", "full"))
+            if not hmac.compare_digest(record.get("token_hash", ""), digest):
+                continue
+            expires_at = int(record.get("expires_at", 0) or 0)
+            if expires_at and now >= expires_at:
+                return None
+            chats = record.get("chats")
+            return {
+                "id": record.get("id"),
+                "scope": str(record.get("scope", "full")),
+                "expires_at": expires_at,
+                "chats": list(chats) if isinstance(chats, list) else [],
+                "methods": self._token_methods(record),
+            }
         return None
+
+    def verify_api_token(self, token: str | None) -> str | None:
+        record = self.verify_api_token_record(token)
+        return record["scope"] if record is not None else None
+
+    def check_api_rate(self, key: str, cost: float = 1.0) -> tuple[bool, int]:
+        now = now_ms()
+        with self.lock:
+            bucket = self._api_rate.get(key)
+            if bucket is None:
+                tokens = API_RATE_BURST
+                last = now
+            else:
+                tokens, last = bucket
+                elapsed = max(0, now - last)
+                tokens = min(API_RATE_BURST,
+                             tokens + elapsed * API_RATE_REFILL_PER_MS)
+            if tokens >= cost:
+                self._api_rate[key] = (tokens - cost, now)
+                if len(self._api_rate) > 1024:
+                    cutoff = now - API_RATE_WINDOW_MS * 4
+                    self._api_rate = {
+                        k: v for k, v in self._api_rate.items()
+                        if v[1] >= cutoff
+                    }
+                return True, 0
+            self._api_rate[key] = (tokens, now)
+            self.rate_limited_count += 1
+            retry = int((cost - tokens) / API_RATE_REFILL_PER_MS) + 1
+            return False, retry
 
     # ---- events (SSE) ----
     def subscribe(self) -> queue.Queue:
@@ -2493,6 +2608,7 @@ class AppState:
                     status = str(msg.get("status", "unknown"))
                     by_status[status] = by_status.get(status, 0) + 1
             token_count = len(self.state.get("api_tokens", []))
+            rate_limited = self.rate_limited_count
             audit_count = len(self.state.get("audit_log", []))
             pin_set = 1 if self.state.get("pin") is not None else 0
             unlocked = 1 if self.vault_key is not None else 0
@@ -2517,6 +2633,8 @@ class AppState:
             f"junq_web_messages_total {message_total}",
             "# TYPE junq_web_api_tokens_total gauge",
             f"junq_web_api_tokens_total {token_count}",
+            "# TYPE junq_web_api_rate_limited_total counter",
+            f"junq_web_api_rate_limited_total {rate_limited}",
             "# TYPE junq_web_audit_entries_total gauge",
             f"junq_web_audit_entries_total {audit_count}",
             "# TYPE junq_web_vault_unlocked gauge",
@@ -2733,12 +2851,16 @@ class Handler(http_server.BaseHTTPRequestHandler):
     def app(self) -> AppState:
         return self.server.app  # type: ignore[attr-defined]
 
-    def _send_json(self, status: int, payload: dict) -> None:
+    def _send_json(self, status: int, payload: dict,
+                   headers: dict[str, str] | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if headers:
+            for key, value in headers.items():
+                self.send_header(key, value)
         self.end_headers()
         self.wfile.write(body)
 
@@ -2774,10 +2896,50 @@ class Handler(http_server.BaseHTTPRequestHandler):
             return header[7:].strip() or None
         return None
 
+    def _auth_token_record(self) -> dict | None:
+        if self.app.check_session(self._session_token()):
+            return None
+        return self.app.verify_api_token_record(self._bearer_token())
+
     def _auth_scope(self) -> str | None:
         if self.app.check_session(self._session_token()):
             return "session"
-        return self.app.verify_api_token(self._bearer_token())
+        record = self._auth_token_record()
+        return record["scope"] if record is not None else None
+
+    def _token_chat_scope(self) -> set[str] | None:
+        record = self._auth_token_record()
+        if record is None:
+            return None
+        chats = record.get("chats") or []
+        return set(chats) if chats else None
+
+    def _rate_limit_key(self) -> str:
+        bearer = self._bearer_token()
+        if bearer:
+            return "b:" + hashlib.sha256(bearer.encode("utf-8")).hexdigest()[:16]
+        session = self._session_token()
+        if session:
+            return "s:" + hashlib.sha256(session.encode("utf-8")).hexdigest()[:16]
+        host = self.client_address[0] if self.client_address else "unknown"
+        return "ip:" + str(host)
+
+    def _check_api_request(self, method: str) -> bool:
+        key = self._rate_limit_key()
+        allowed, retry_ms = self.app.check_api_rate(key)
+        if not allowed:
+            retry_s = max(1, (retry_ms + 999) // 1000)
+            self._send_json(
+                429,
+                {"error": "rate_limited", "retry_after_ms": retry_ms},
+                {"Retry-After": str(retry_s)},
+            )
+            return False
+        record = self._auth_token_record()
+        if record is not None and method not in record.get("methods", []):
+            self._send_json(403, {"error": "method_forbidden"})
+            return False
+        return True
 
     def _is_authed(self) -> bool:
         return self._auth_scope() is not None
@@ -2829,6 +2991,7 @@ class Handler(http_server.BaseHTTPRequestHandler):
             "network_not_configured", "bad_message", "bad_recipient",
             "bad_salt", "bad_column", "bad_mode", "bad_columns",
             "bad_target_hop", "bad_from_epoch", "bad_peer", "bad_hours",
+            "bad_ttl", "bad_chat_scope", "bad_methods", "bad_scope",
         )
         if code in client_errors:
             self._send_json(400, {"error": code})
@@ -2849,6 +3012,7 @@ class Handler(http_server.BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         q = self.app.subscribe()
+        allowed_chats = self._token_chat_scope()
         try:
             self.wfile.write(b"retry: 2000\n\n")
             self.wfile.flush()
@@ -2859,6 +3023,15 @@ class Handler(http_server.BaseHTTPRequestHandler):
                     self.wfile.write(b": ping\n\n")
                     self.wfile.flush()
                     continue
+                if allowed_chats is not None and event in (
+                        "chat_message", "message_update"):
+                    try:
+                        payload = json.loads(data)
+                    except ValueError:
+                        payload = None
+                    if (isinstance(payload, dict) and
+                            payload.get("chat_id") not in allowed_chats):
+                        continue
                 chunk = f"event: {event}\ndata: {data}\n\n".encode("utf-8")
                 self.wfile.write(chunk)
                 self.wfile.flush()
@@ -2869,6 +3042,8 @@ class Handler(http_server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = urlparse(self.path).path
+        if path.startswith("/api/") and not self._check_api_request("GET"):
+            return
         if path == "/api/events":
             self._serve_events()
             return
@@ -2915,10 +3090,14 @@ class Handler(http_server.BaseHTTPRequestHandler):
         if path == "/api/state":
             if not self._require_auth():
                 return
+            chats = self.app.chat_summaries()
+            allowed_chats = self._token_chat_scope()
+            if allowed_chats is not None:
+                chats = [c for c in chats if c.get("id") in allowed_chats]
             self._send_json(200, {
                 "profile": self.app.public_profile(),
                 "settings": self.app.settings(),
-                "chats": self.app.chat_summaries(),
+                "chats": chats,
                 "junq": self.app.junq_profile_public(),
             })
             return
@@ -2940,6 +3119,10 @@ class Handler(http_server.BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/chats/([A-Za-z0-9_\-]+)/messages", path)
         if m:
             if not self._require_auth():
+                return
+            allowed_chats = self._token_chat_scope()
+            if allowed_chats is not None and m.group(1) not in allowed_chats:
+                self._send_json(403, {"error": "chat_forbidden"})
                 return
             chat, messages = self.app.open_chat(m.group(1))
             if chat is None:
@@ -2982,6 +3165,8 @@ class Handler(http_server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlparse(self.path).path
+        if path.startswith("/api/") and not self._check_api_request("POST"):
+            return
         data = self._read_json()
         if data is None:
             self._send_json(400, {"error": "bad_json"})
@@ -3092,6 +3277,9 @@ class Handler(http_server.BaseHTTPRequestHandler):
 
         if path == "/api/chats":
             if not self._require_auth("write"):
+                return
+            if self._token_chat_scope() is not None:
+                self._send_json(403, {"error": "chat_forbidden"})
                 return
             name = str(data.get("name", "")).strip()
             if not name or len(name) > 64:
@@ -3246,7 +3434,13 @@ class Handler(http_server.BaseHTTPRequestHandler):
             if scope not in ("full", "read"):
                 self._send_json(400, {"error": "bad_scope"})
                 return
-            token, meta = self.app.create_api_token(label, scope)
+            try:
+                token, meta = self.app.create_api_token(
+                    label, scope, data.get("ttl_days", 0),
+                    data.get("chats"), data.get("methods"))
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
             self._send_json(200, {"token": token, "token_meta": meta})
             return
         m = re.fullmatch(r"/api/tokens/([A-Za-z0-9_\-]+)/revoke", path)
@@ -3290,6 +3484,10 @@ class Handler(http_server.BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/chats/([A-Za-z0-9_\-]+)/messages", path)
         if m:
             if not self._require_auth("write"):
+                return
+            allowed_chats = self._token_chat_scope()
+            if allowed_chats is not None and m.group(1) not in allowed_chats:
+                self._send_json(403, {"error": "chat_forbidden"})
                 return
             text = str(data.get("text", "")).strip()
             if not text or len(text) > 4096:

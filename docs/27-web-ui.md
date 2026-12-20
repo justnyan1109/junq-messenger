@@ -397,8 +397,11 @@ junq-node --run --dir <profile> --peer <peer> \
 - `POST /api/chats/<id>/messages` — `{text, options:{pow_bits, hops, cover}}`;
 - `POST /api/chats` — `{name, contact?}`;
 - `GET /api/tokens` — список API-токенов (только session-cookie);
-- `POST /api/tokens` — `{label, scope?}` (`scope`: `full` по умолчанию или
-  `read`) → одноразовый `token` (только session-cookie);
+- `POST /api/tokens` — `{label, scope?, ttl_days?, chats?, methods?}`
+  (`scope`: `full` по умолчанию или `read`; `ttl_days`: 0..365, 0 —
+  бессрочный; `chats`: список ID чатов, пусто — все; `methods`:
+  подмножество `GET`/`POST`) → одноразовый `token` и `token_meta` (только
+  session-cookie);
 - `POST /api/tokens/<id>/revoke` — отзыв токена (только session-cookie);
 - `GET /api/events` — SSE-поток событий `chat_message` / `message_update`
   (session-cookie или Bearer-токен с любым scope).
@@ -407,15 +410,22 @@ junq-node --run --dir <profile> --peer <peer> \
 
 В «Настройках» есть раздел **«Автоматизация · REST API»**:
 
-- можно создать API-токен с названием; токен вида `jqt_...` показывается
+- можно создать API-токен с названием, scope, сроком действия (`ttl_days`),
+  ограничением на один чат и HTTP-методы; токен вида `jqt_...` показывается
   один раз, в `web-state.json` хранится только его SHA-256-хеш и префикс;
 - токен действует в заголовке `Authorization: Bearer <token>` для
-  `/api/state`, `/api/chats`, `/api/chats/<id>/messages`, `/api/events`;
-  scope `read` разрешает только чтение (`GET`, SSE) и получает `403
-  forbidden` на создание чатов/отправку, scope `full` — чтение и запись;
-  управление токенами, настройки и `/api/audit` доступны только из
-  браузерной сессии;
+  `/api/state`, `/api/chats`, `/api/chats/<id>/messages`, `/api/events`,
+  `/api/metrics`, `/api/junq/*`; scope `read` разрешает только чтение
+  (`GET`, SSE) и получает `403 forbidden` на запись, scope `full` — чтение
+  и запись; `chats` ограничивает видимые чаты/сообщения/SSE-события
+  (`403 chat_forbidden`), `methods` — методы (`403 method_forbidden`),
+  истёкший `ttl_days` даёт `401 unauthorized`; управление токенами,
+  настройки и `/api/audit` доступны только из браузерной сессии;
 - токен можно отозвать в списке настроек (после отзыва запросы получают 401);
+- все `/api/*` запросы ограничены rate-limit'ом: всплеск 240 запросов на
+  субъект (Bearer-токен/сессия/IP), пополнение 24 запроса/с; при
+  превышении — `429 rate_limited` и заголовок `Retry-After`; счётчик
+  отказов виден в метрике `junq_web_api_rate_limited_total`;
 - пример для скрипта:
   ```bash
   curl -H "Authorization: Bearer jqt_..." \
@@ -428,6 +438,8 @@ junq-node --run --dir <profile> --peer <peer> \
 - SSE `/api/events` держит живое подключение браузера: новые сообщения из
   скриптов и обновления статусов доставки появляются в открытом чате без
   перезагрузки; при обрыве `EventSource` переподключается автоматически.
+- Полное описание REST/SSE, кодов ошибок и ограничений — в
+  `docs/29-rest-api.md`; пример скрипта — `scripts/junq-api.sh`.
 
 ## Безопасность локального входа
 

@@ -192,9 +192,16 @@ passphrase ключом от PIN), реальные сетевые контак�
      лимит попыток входа (5 ошибок → 60 с), TTL сессий 24 ч;
    - ✅ scope API-токенов (`full`/`read`) и журнал действий (`/api/audit`
      + список в настройках);
-   - ⏳ TTL/лимиты запросов и расширенные права токенов (по чатам/методам);
-   - ⏳ полная документация REST/SSE в отдельном файле и примеры скриптов
-     (`junqctl`/curl).
+   - ✅ TTL/лимиты запросов и расширенные права токенов: `ttl_days`
+     (истечение даёт 401), `chats` (фильтрация `/api/state`, чатов и SSE,
+     `403 chat_forbidden`), `methods` (`403 method_forbidden`), rate-limit
+     240 burst / 24 req/s с `429 rate_limited` + `Retry-After`, метрика
+     `junq_web_api_rate_limited_total`; UI-поля срока/метода/чата и
+     отображение ограничений в списке токенов; live-тест
+     `test_api_security.py` — `API_SECURITY_OK`;
+   - ✅ полная документация REST/SSE в `docs/29-rest-api.md` и пример
+     скрипта `scripts/junq-api.sh` (curl: state/send/events/metrics),
+     включён в `scripts/package.sh`;
 
 5. **Упаковка и диагностика** — частично готово
    - ✅ лаунчеры веб-UI: `scripts/junq-web.sh`, `scripts/junq-web.cmd`,

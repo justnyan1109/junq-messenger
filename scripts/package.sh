@@ -37,9 +37,9 @@ cp "$ROOT/web/index.html" "$ROOT/web/app.js" "$ROOT/web/styles.css" \
     "$STAGE/web/"
 cp "$ROOT/scripts/junq-web.sh" "$ROOT/scripts/junq-storage-node.sh" \
     "$ROOT/scripts/junq-web.cmd" "$ROOT/scripts/junq-web.ps1" \
-    "$STAGE/scripts/"
+    "$ROOT/scripts/junq-api.sh" "$STAGE/scripts/"
 cp "$ROOT/scripts/systemd/"* "$STAGE/scripts/systemd/"
-for doc in 27-web-ui.md 28-deployment.md; do
+for doc in 27-web-ui.md 28-deployment.md 29-rest-api.md; do
     if [ -f "$ROOT/docs/$doc" ]; then
         cp "$ROOT/docs/$doc" "$STAGE/docs/"
     fi

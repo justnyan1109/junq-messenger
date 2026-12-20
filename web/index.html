@@ -265,14 +265,32 @@
           Токен для скриптов и ботов: передавайте его в заголовке
           <code>Authorization: Bearer &lt;token&gt;</code> к эндпоинтам
           <code>/api/state</code>, <code>/api/chats</code>,
-          <code>/api/chats/&lt;id&gt;/messages</code>. Живые события
-          приходят в веб-интерфейс через SSE <code>/api/events</code>.
+          <code>/api/chats/&lt;id&gt;/messages</code>. Можно ограничить
+          срок действия, один чат и HTTP-методы. Живые события приходят
+          через SSE <code>/api/events</code>.
         </div>
         <div class="token-create-row">
           <input id="token-label" class="text-field" maxlength="64" placeholder="Например, бот-напоминалка" autocomplete="off">
           <select id="token-scope" class="text-field token-scope" title="Права токена">
             <option value="full">Полный доступ</option>
             <option value="read">Только чтение</option>
+          </select>
+          <select id="token-ttl" class="text-field token-scope" title="Срок действия токена">
+            <option value="0">Бессрочный</option>
+            <option value="1">1 день</option>
+            <option value="7">7 дней</option>
+            <option value="30">30 дней</option>
+            <option value="90">90 дней</option>
+          </select>
+        </div>
+        <div class="token-create-row">
+          <select id="token-methods" class="text-field token-scope" title="Разрешённые HTTP-методы">
+            <option value="both">GET и POST</option>
+            <option value="GET">Только GET</option>
+            <option value="POST">Только POST</option>
+          </select>
+          <select id="token-chat" class="text-field token-scope" title="Ограничение по чату">
+            <option value="">Все чаты</option>
           </select>
           <button type="button" class="btn-primary" id="token-create">Создать</button>
         </div>

@@ -18,9 +18,9 @@ bash scripts/package.sh [OUT_DIR]   # OUT_DIR по умолчанию dist/
 - `bin/` — три бинарника;
 - `tools/junq_web.py`, `web/` — веб-UI;
 - `scripts/` — `junq-web.sh/.cmd/.ps1`, `junq-storage-node.sh`,
-  `systemd/*`;
-- `docs/27-web-ui.md`, `docs/28-deployment.md`, `README.md`,
-  `QUICKSTART.txt`.
+  `junq-api.sh`, `systemd/*`;
+- `docs/27-web-ui.md`, `docs/28-deployment.md`, `docs/29-rest-api.md`,
+  `README.md`, `QUICKSTART.txt`.
 
 Библиотека поиска бинарников в `junq_web.py` ищет `bin/` рядом с
 репозиторием/пакетом, поэтому распакованный tar.gz самодостаточен для
@@ -123,8 +123,9 @@ curl -s http://127.0.0.1:8080/api/status
   `junq_web_chats_total`, `junq_web_network_chats`,
   `junq_web_messages_total`, `junq_web_messages_by_transport_total`,
   `junq_web_messages_by_status_total`, `junq_web_offline_queued`,
-  `junq_web_api_tokens_total`, `junq_web_audit_entries_total`,
-  `junq_web_vault_unlocked`, `junq_web_worker_running`.
+  `junq_web_api_tokens_total`, `junq_web_api_rate_limited_total`,
+  `junq_web_audit_entries_total`, `junq_web_vault_unlocked`,
+  `junq_web_worker_running`.
 - Логи: веб-сервер пишет в stdout/stderr (под systemd — в journald),
   `junq-node` worker/storage — туда же (`journalctl -u ...`); worker
   stdout разбирается веб-сервером (`JUNQ_SEND`/`JUNQ_INBOX`/...).

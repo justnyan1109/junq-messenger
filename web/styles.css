@@ -1217,6 +1217,7 @@ html[data-theme="dark"] .auth-screen {
 
 .token-create-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   margin-bottom: 10px;

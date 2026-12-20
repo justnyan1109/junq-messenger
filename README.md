@@ -189,7 +189,8 @@ python3 tools/junq_web.py --port 8080 --data web-state.json
 сообщение, параметры отправки PoW / маршрута / Cover, светлая и тёмная темы.
 Сейчас это веб-прототип с локальным демо-состоянием; подключение к
 `junq-node`/blind storage — следующий шаг. Подробности:
-[`docs/27-web-ui.md`](docs/27-web-ui.md).
+[`docs/27-web-ui.md`](docs/27-web-ui.md), REST/SSE API —
+[`docs/29-rest-api.md`](docs/29-rest-api.md).
 
 ## Требования
 

@@ -962,8 +962,21 @@
       const main = h("div", "token-item-main");
       main.appendChild(h("div", "token-item-label", token.label || "Без названия"));
       const scopeLabel = token.scope === "read" ? "только чтение" : "полный доступ";
-      main.appendChild(h("div", "token-item-meta",
-        `${token.prefix}… · ${scopeLabel} · ${formatDateTime(token.created_at)}`));
+      const metaParts = [scopeLabel];
+      const methods = token.methods || ["GET", "POST"];
+      if (methods.length < 2) metaParts.push(methods.join("/"));
+      if (token.chats && token.chats.length) {
+        metaParts.push(`чаты: ${token.chats.join(", ")}`);
+      }
+      if (token.expires_at) {
+        metaParts.push(token.expired
+          ? "срок истёк"
+          : `до ${formatDateTime(token.expires_at)}`);
+      } else {
+        metaParts.push("бессрочный");
+      }
+      metaParts.push(formatDateTime(token.created_at));
+      main.appendChild(h("div", "token-item-meta", `${token.prefix}… · ${metaParts.join(" · ")}`));
       item.appendChild(main);
       const revoke = h("button", "token-revoke", "Отозвать");
       revoke.type = "button";
@@ -997,10 +1010,15 @@
       return;
     }
     const scope = el("token-scope").value === "read" ? "read" : "full";
+    const ttlDays = Number(el("token-ttl").value || "0");
+    const methodsValue = el("token-methods").value;
+    const methods = methodsValue === "both" ? ["GET", "POST"] : [methodsValue];
+    const chatId = el("token-chat").value;
+    const chats = chatId ? [chatId] : [];
     try {
       const data = await api("/api/tokens", {
         method: "POST",
-        body: { label, scope },
+        body: { label, scope, ttl_days: ttlDays, chats, methods },
       });
       input.value = "";
       const box = el("token-new");
@@ -1376,6 +1394,21 @@
       "Нажмите «Проверить систему» для отчёта.";
     el("token-label").value = "";
     el("token-scope").value = "full";
+    el("token-ttl").value = "0";
+    el("token-methods").value = "both";
+    const chatSelect = el("token-chat");
+    chatSelect.innerHTML = "";
+    const allChats = document.createElement("option");
+    allChats.value = "";
+    allChats.textContent = "Все чаты";
+    chatSelect.appendChild(allChats);
+    for (const chat of state.chats || []) {
+      const option = document.createElement("option");
+      option.value = chat.id;
+      option.textContent = chat.name || chat.id;
+      chatSelect.appendChild(option);
+    }
+    chatSelect.value = "";
     el("token-new").classList.add("hidden");
     el("token-new").innerHTML = "";
     state.settingsOriginalTheme = state.settings.theme || "light";
