@@ -1312,6 +1312,12 @@ class AppState:
                      cfg.get("target_hop") or relay_hop).strip()
         if not valid_hop_spec(target):
             raise ValueError("bad_target_hop")
+        try:
+            hours = int(cfg.get("hours", OFFLINE_MAILBOX_HOURS))
+        except (TypeError, ValueError):
+            hours = OFFLINE_MAILBOX_HOURS
+        if hours < 1 or hours > OFFLINE_MAILBOX_MAX_HOURS:
+            hours = OFFLINE_MAILBOX_HOURS
         storage_peer = str(params.get("peer") or cfg.get("peer") or
                            peer).strip()
         if not storage_peer or ":" not in storage_peer:
@@ -1333,6 +1339,7 @@ class AppState:
             "passphrase": passphrase,
             "mode": mode,
             "columns": columns,
+            "hours": hours,
             "own_pub": own_pub,
         }
 
@@ -1537,8 +1544,18 @@ class AppState:
 
     def storage_first_contact_get(self, params: dict) -> dict:
         ctx = self._storage_cli_context(params)
+        hours_val = params.get("hours",
+                               ctx.get("hours", OFFLINE_MAILBOX_HOURS))
+        try:
+            hours = int(hours_val)
+        except (TypeError, ValueError):
+            raise ValueError("bad_hours")
+        if hours < 1 or hours > OFFLINE_MAILBOX_MAX_HOURS:
+            raise ValueError("bad_hours")
         op_args = ["--first-contact-get", "--bs", ctx["mode"], "--bs-columns",
                    str(ctx["columns"]), "--wait-ms", "15000"]
+        if hours > 1:
+            op_args.extend(["--bs-hours", str(hours)])
         rc, out, err = self._run_storage_cli(ctx, op_args)
         service_column = None
         content_column = None

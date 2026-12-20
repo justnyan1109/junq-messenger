@@ -247,7 +247,8 @@ API:
   столбцов (не сочетается с явным `column`);
 - `POST /api/junq/storage/first-contact` — `{to_pub, message, salt?, ...}`;
 - `POST /api/junq/storage/first-contact/get` — чтение first-contact
-  для текущего профиля;
+  для текущего профиля по окну `hours` (1–6, по умолчанию из настроек BS;
+  сканирует unsalted-столбцы каждого часа окна);
 - `POST /api/junq/storage/history` — `{from_epoch?, ...}` → `entries_count`,
   `head_epoch`, `verified`;
 - `POST /api/junq/storage/offline-check` — ручная проверка mailbox'ов

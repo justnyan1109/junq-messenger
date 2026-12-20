@@ -147,7 +147,7 @@
 | `POST /api/junq/storage/put` | `full` (write) | `{message, salt?, column?, to_pub?, mode?, peer?, target_hop?, columns?}` | `{ok, column, result, error, ...}` |
 | `POST /api/junq/storage/get` | `full` (write) | `{salt?, column?, hours?: 1..6, mode?, ...}` | `{ok, column, columns, bytes, records, messages, error, ...}` |
 | `POST /api/junq/storage/first-contact` | `full` (write) | `{to_pub, message, salt?, ...}` | `{ok, service_column, content_column, salt, ...}` |
-| `POST /api/junq/storage/first-contact/get` | `full` (write) | `{...}` | `{ok, salt, service_column, content_column, messages, ...}` |
+| `POST /api/junq/storage/first-contact/get` | `full` (write) | `{hours?: 1..6, ...}` | `{ok, salt, service_column, content_column, messages, ...}` |
 | `POST /api/junq/storage/history` | `full` (write) | `{from_epoch?, ...}` | `{ok, entries_count, head_epoch, verified, ...}` |
 | `POST /api/junq/storage/offline-check` | `full` (write) | `{}` | `{ok, delivered, acks, receipts, chats}` |
 

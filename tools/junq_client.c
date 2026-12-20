@@ -1482,8 +1482,9 @@ static int proxy_mode(const char *dir, const char *passphrase,
         fprintf(stderr, "--bs-hours must be 1..%u\n", MAX_BS_HOURS);
         return 2;
     }
-    if (bs_hours > 1u && (!do_bs_get || have_column)) {
-        fprintf(stderr, "--bs-hours > 1 needs --bs-get without --column\n");
+    if (bs_hours > 1u && (!(do_bs_get || do_fc_get) || have_column)) {
+        fprintf(stderr, "--bs-hours > 1 needs --bs-get or --first-contact-get "
+                        "without --column\n");
         return 2;
     }
     if (hop_count == 0u || hop_count > MAX_HOPS) {
@@ -1913,24 +1914,14 @@ static int proxy_mode(const char *dir, const char *passphrase,
     }
 
     if (do_fc_get) {
-        uint32_t col_service = 0u;
-        uint32_t col_content = 0u;
         uint8_t fc_salt[JUNQ_STORAGE_SALT_MAX];
-        size_t fc_salt_len = 0u;
-        size_t raw_len = 0u;
-        int have_salt = 0;
-        int server_error = 0;
-        size_t records;
         char salt_hex[JUNQ_STORAGE_SALT_MAX * 2u + 2u];
+        int found_any = 0;
+        size_t k;
 
         junq_storage_params_default(&params);
         if (bs_columns != 0u) {
             params.column_count = bs_columns;
-        }
-        if (junq_storage_column_for_pk(&params, seed_hour, junq_id.kem_pk,
-                                       &col_service) != JUNQ_OK) {
-            fprintf(stderr, "cannot derive unsalted column\n");
-            goto cleanup;
         }
         rx = (uint8_t *)calloc(1u, PROXY_BS_RX_MAX);
         opened = (uint8_t *)calloc(1u, params.record_size);
@@ -1938,73 +1929,102 @@ static int proxy_mode(const char *dir, const char *passphrase,
             fprintf(stderr, "out of memory\n");
             goto cleanup;
         }
-        if (!proxy_get_column_raw(
-                client, &circuit, &ctx, transport, service, &clock, &cover,
-                &route.hops[hop_count - 1u].node_id, bs_global,
-                PROXY_SESSION_BS, col_service, wait_ms, open_wait_ms, rx,
-                PROXY_BS_RX_MAX, &raw_len, &server_error)) {
-            fprintf(stderr, "first-contact service column read failed "
-                            "(error=%d)\n",
-                    server_error);
-            goto cleanup;
-        }
-        records = raw_len / params.record_size;
-        for (i = 0u; i < records; i++) {
-            size_t opened_len = 0u;
+        for (k = 0u; k < (size_t)bs_hours; k++) {
+            uint32_t col_service = 0u;
+            uint32_t col_content = 0u;
+            size_t fc_salt_len = 0u;
+            size_t raw_len = 0u;
+            int have_salt = 0;
+            int server_error = 0;
+            size_t records;
 
-            if (junq_storage_record_open(
-                    &junq_id, rx + i * params.record_size,
-                    params.record_size, opened, params.record_size,
-                    &opened_len, NULL) == JUNQ_OK &&
-                junq_blind_first_contact_decode(opened, opened_len, fc_salt,
-                                                sizeof(fc_salt),
-                                                &fc_salt_len) == JUNQ_OK) {
-                have_salt = 1;
-                break;
+            if (!have_hour_seeds[k]) {
+                if (k == 0u) {
+                    fprintf(stderr, "seed history has no current "
+                                    "hour-start epoch\n");
+                    goto cleanup;
+                }
+                continue;
             }
+            if (junq_storage_column_for_pk(
+                    &params, hour_seeds[k], junq_id.kem_pk,
+                    &col_service) != JUNQ_OK) {
+                fprintf(stderr, "cannot derive unsalted column\n");
+                goto cleanup;
+            }
+            if (!proxy_get_column_raw(
+                    client, &circuit, &ctx, transport, service, &clock,
+                    &cover, &route.hops[hop_count - 1u].node_id, bs_global,
+                    PROXY_SESSION_BS, col_service, wait_ms, open_wait_ms,
+                    rx, PROXY_BS_RX_MAX, &raw_len, &server_error)) {
+                fprintf(stderr, "first-contact service column read failed "
+                                "(error=%d)\n",
+                        server_error);
+                goto cleanup;
+            }
+            records = raw_len / params.record_size;
+            for (i = 0u; i < records; i++) {
+                size_t opened_len = 0u;
+
+                if (junq_storage_record_open(
+                        &junq_id, rx + i * params.record_size,
+                        params.record_size, opened, params.record_size,
+                        &opened_len, NULL) == JUNQ_OK &&
+                    junq_blind_first_contact_decode(
+                        opened, opened_len, fc_salt, sizeof(fc_salt),
+                        &fc_salt_len) == JUNQ_OK) {
+                    have_salt = 1;
+                    break;
+                }
+            }
+            if (!have_salt) {
+                continue;
+            }
+            if (junq_storage_column_for_salt(
+                    &params, hour_seeds[k], fc_salt, fc_salt_len,
+                    &col_content) != JUNQ_OK) {
+                goto cleanup;
+            }
+            memset(salt_hex, 0, sizeof(salt_hex));
+            (void)junq_cli_hex_encode(fc_salt, fc_salt_len, salt_hex,
+                                      sizeof(salt_hex));
+            printf("first_contact salt=%s service_column=%u "
+                   "content_column=%u\n",
+                   salt_hex, col_service, col_content);
+            raw_len = 0u;
+            server_error = 0;
+            if (!proxy_get_column_raw(
+                    client, &circuit, &ctx, transport, service, &clock,
+                    &cover, &route.hops[hop_count - 1u].node_id, bs_global,
+                    PROXY_SESSION_BS, col_content, wait_ms, open_wait_ms,
+                    rx, PROXY_BS_RX_MAX, &raw_len, &server_error)) {
+                fprintf(stderr, "first-contact content column read failed "
+                                "(error=%d)\n",
+                        server_error);
+                goto cleanup;
+            }
+            records = raw_len / params.record_size;
+            printf("column column=%u bytes=%zu records=%zu\n", col_content,
+                   raw_len, records);
+            for (i = 0u; i < records; i++) {
+                size_t opened_len = 0u;
+
+                if (junq_storage_record_open(
+                        &junq_id, rx + i * params.record_size,
+                        params.record_size, opened, params.record_size,
+                        &opened_len, NULL) == JUNQ_OK) {
+                    printf("record %zu: ", i);
+                    if (opened_len != 0u) {
+                        (void)fwrite(opened, 1u, opened_len, stdout);
+                    }
+                    fputc('\n', stdout);
+                }
+            }
+            found_any = 1;
         }
-        if (!have_salt) {
+        if (!found_any) {
             fprintf(stderr, "first-contact service record not found\n");
             goto cleanup;
-        }
-        if (junq_storage_column_for_salt(&params, seed_hour, fc_salt,
-                                         fc_salt_len,
-                                         &col_content) != JUNQ_OK) {
-            goto cleanup;
-        }
-        memset(salt_hex, 0, sizeof(salt_hex));
-        (void)junq_cli_hex_encode(fc_salt, fc_salt_len, salt_hex,
-                                  sizeof(salt_hex));
-        printf("first_contact salt=%s service_column=%u content_column=%u\n",
-               salt_hex, col_service, col_content);
-        raw_len = 0u;
-        server_error = 0;
-        if (!proxy_get_column_raw(
-                client, &circuit, &ctx, transport, service, &clock, &cover,
-                &route.hops[hop_count - 1u].node_id, bs_global,
-                PROXY_SESSION_BS, col_content, wait_ms, open_wait_ms, rx,
-                PROXY_BS_RX_MAX, &raw_len, &server_error)) {
-            fprintf(stderr, "first-contact content column read failed "
-                            "(error=%d)\n",
-                    server_error);
-            goto cleanup;
-        }
-        records = raw_len / params.record_size;
-        printf("column column=%u bytes=%zu records=%zu\n", col_content,
-               raw_len, records);
-        for (i = 0u; i < records; i++) {
-            size_t opened_len = 0u;
-
-            if (junq_storage_record_open(
-                    &junq_id, rx + i * params.record_size,
-                    params.record_size, opened, params.record_size,
-                    &opened_len, NULL) == JUNQ_OK) {
-                printf("record %zu: ", i);
-                if (opened_len != 0u) {
-                    (void)fwrite(opened, 1u, opened_len, stdout);
-                }
-                fputc('\n', stdout);
-            }
         }
         rc = 0;
         goto cleanup;
