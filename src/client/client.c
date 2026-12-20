@@ -52,8 +52,29 @@ struct junq_client {
     uint64_t reopen_refill_ms;
     uint64_t reopen_last_ms;
     int instant;
+    int has_pow_seed;
+    uint64_t pow_seed_epoch;
+    uint8_t pow_seed[JUNQ_BEACON_SEED_SIZE];
     junq_client_stats stats;
 };
+
+static junq_status junq_client_pow_seed(junq_client *client,
+                                        uint64_t *out_epoch,
+                                        uint8_t out_seed[JUNQ_BEACON_SEED_SIZE])
+{
+    int fallback = 0;
+    junq_status status;
+
+    if (client->has_pow_seed) {
+        *out_epoch = client->pow_seed_epoch;
+        memcpy(out_seed, client->pow_seed, JUNQ_BEACON_SEED_SIZE);
+        return JUNQ_OK;
+    }
+    status = junq_beacon_latest_seed(client->beacon, out_epoch, out_seed,
+                                     &fallback);
+    (void)fallback;
+    return status;
+}
 
 junq_client *junq_client_new(const junq_client_config *config)
 {
@@ -93,6 +114,9 @@ junq_client *junq_client_new(const junq_client_config *config)
             : config->reopen_refill_ms;
     client->reopen_tokens = client->reopen_burst;
     client->instant = (config->instant != 0) ? 1 : 0;
+    client->has_pow_seed = (config->has_pow_seed != 0) ? 1 : 0;
+    client->pow_seed_epoch = config->pow_seed_epoch;
+    memcpy(client->pow_seed, config->pow_seed, sizeof(client->pow_seed));
     if (config->batch_interval_ms != 0u) {
         client->batch_interval_ms = config->batch_interval_ms;
         client->batch_max = (config->batch_max == 0u)
@@ -175,7 +199,7 @@ junq_status junq_client_send_onion(
     if (local_id == NULL) {
         return JUNQ_ERR_STATE;
     }
-    status = junq_beacon_latest_seed(client->beacon, &epoch, seed, &fallback);
+    status = junq_client_pow_seed(client, &epoch, seed);
     if (status != JUNQ_OK) {
         return status;
     }
@@ -981,7 +1005,7 @@ static junq_status junq_circuit_open_internal(
     if (local_id == NULL) {
         return JUNQ_ERR_STATE;
     }
-    status = junq_beacon_latest_seed(client->beacon, &epoch, seed, &fallback);
+    status = junq_client_pow_seed(client, &epoch, seed);
     if (status != JUNQ_OK) {
         return status;
     }

@@ -1922,6 +1922,33 @@ static junq_status junq_service_circuit_setup(
 
         if (src_descriptor != NULL &&
             (src_descriptor->roles & JUNQ_ROLE_RELAY) != 0u) {
+            /*
+             * Relay-role peers normally enter via signed admission. If they
+             * carry a route ticket (e.g. a leaf node that fetched the entry
+             * relay's finalized seed), verify it when PoW is required.
+             */
+            if (service->require_pow && (flags & 1u) != 0u) {
+                junq_route_ticket ticket;
+
+                status = junq_route_ticket_decode(plaintext + ticket_off,
+                                                  &ticket);
+                if (status != JUNQ_OK ||
+                    memcmp(ticket.route_id, header.circuit_id,
+                           JUNQ_CIRCUIT_ID_SIZE) != 0) {
+                    junq_secure_zero(data_key, sizeof(data_key));
+                    junq_secure_zero(plaintext, sizeof(plaintext));
+                    service->stats.circuit_drops++;
+                    return JUNQ_ERR_POW;
+                }
+                status = junq_service_check_pow(service, src, &ticket,
+                                                now_ms);
+                if (status != JUNQ_OK) {
+                    junq_secure_zero(data_key, sizeof(data_key));
+                    junq_secure_zero(plaintext, sizeof(plaintext));
+                    service->stats.circuit_drops++;
+                    return status;
+                }
+            }
             if (!junq_service_admission_take(service, header.circuit_id,
                                              now_ms)) {
                 junq_secure_zero(data_key, sizeof(data_key));

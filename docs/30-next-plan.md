@@ -40,9 +40,14 @@
 
 ## Этап B — ядро и сеть (следующий)
 
-1. **PoW для leaf/worker**: сетевой seed/beacon sync или role split +
-   проверка admission/route-ticket; production-юниты с
-   `--require-pow 1 --pow-min-bits 0`.
+1. ✅ **PoW для leaf/worker**: leaf запрашивает у `trusted-entry` relay
+   подписанный `JGS2` (epoch+seed, запрос `JGS1`, проверка гибридной
+   подписи по `relay_identity`), обновляет каждые 5 с и передаёт seed в
+   `junq_client` для route ticket; relay с `--require-pow 1` проверяет
+   route-ticket и у relay-роль источника с тикетом; live-тест
+   `test_web_network` с `--require-pow 1 --pow-min-bits 0
+   --beacon-threshold 1` — доставка/ACK работают. ⏳ production-юниты
+   включить на `--require-pow 1 --pow-min-bits 0` после проверки федерации.
 2. **Cross-hour mailbox**: ✅ окно 1–6 часов (по умолчанию 6, настройка
    `hours` в UI/API; cap истории 1500 записей, ответ ~196 КБ) проверено на
    полной 6-часовой истории; ✅ first-contact cross-hour

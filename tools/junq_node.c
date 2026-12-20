@@ -30,6 +30,9 @@
 #define NODE_SEND_WARMUP_MS 300u
 #define NODE_SEND_FLUSH_MS 600u
 #define NODE_ROUTE_PROBE_TIMEOUT_MS 1500u
+#define NODE_SEED_REQ_SIZE 4u
+#define NODE_SEED_PREFIX_SIZE 44u /* magic(4) + epoch(8) + seed(32) */
+#define NODE_SEED_RESP_SIZE (NODE_SEED_PREFIX_SIZE + JUNQ_HYBRID_SIGNATURE_SIZE)
 
 typedef struct node_send_request {
     int used;
@@ -87,6 +90,10 @@ typedef struct node_ctx {
     uint64_t auto_ack_seq;
     uint64_t route_probe_seq;
     junq_beacon *send_beacon;
+    int have_route_seed;
+    uint8_t route_seed[JUNQ_BEACON_SEED_SIZE];
+    uint64_t route_seed_epoch;
+    uint64_t last_seed_req_ms;
     node_send_request send_queue[MAX_PENDING_SENDS];
     node_send_active send_active;
     const char *name;
@@ -210,6 +217,26 @@ static junq_status node_bridge_send(void *ctx, const uint8_t circuit_id[16],
                                              frame_bytes, len, now_ms);
 }
 
+static void node_wr64(uint8_t *out, uint64_t value)
+{
+    size_t i;
+
+    for (i = 0u; i < 8u; i++) {
+        out[i] = (uint8_t)(value >> (56u - 8u * i));
+    }
+}
+
+static uint64_t node_rd64(const uint8_t *in)
+{
+    uint64_t value = 0u;
+    size_t i;
+
+    for (i = 0u; i < 8u; i++) {
+        value = (value << 8) | in[i];
+    }
+    return value;
+}
+
 static void node_on_control(void *ctx, const junq_node_id *src,
                             const uint8_t *data, size_t len, uint64_t now_ms)
 {
@@ -218,10 +245,55 @@ static void node_on_control(void *ctx, const junq_node_id *src,
     uint64_t request_id = 0u;
     size_t i;
 
-    (void)src;
     (void)now_ms;
-    if (node == NULL || data == NULL ||
-        len != JUNQ_SERVICE_ROUTE_REPLY_SIZE) {
+    if (node == NULL || data == NULL || src == NULL) {
+        return;
+    }
+    if (len == NODE_SEED_REQ_SIZE && memcmp(data, "JGS1", 4u) == 0) {
+        uint64_t epoch = 0u;
+        uint8_t seed[JUNQ_BEACON_SEED_SIZE];
+        uint8_t reply[NODE_SEED_RESP_SIZE];
+        int fallback = 0;
+
+        if (node->beacon == NULL ||
+            junq_beacon_latest_seed(node->beacon, &epoch, seed, &fallback) !=
+                JUNQ_OK ||
+            fallback != 0) {
+            return;
+        }
+        memcpy(reply, "JGS2", 4u);
+        node_wr64(reply + 4u, epoch);
+        memcpy(reply + 12u, seed, JUNQ_BEACON_SEED_SIZE);
+        if (junq_identity_sign(&node->self, reply, NODE_SEED_PREFIX_SIZE,
+                               reply + NODE_SEED_PREFIX_SIZE) == JUNQ_OK) {
+            (void)junq_transport_send(node->transport, src,
+                                      JUNQ_CHANNEL_CONTROL, reply,
+                                      sizeof(reply));
+        }
+        return;
+    }
+    if (len == NODE_SEED_RESP_SIZE && memcmp(data, "JGS2", 4u) == 0) {
+        uint64_t epoch;
+
+        if (!node->have_relay ||
+            !junq_identity_has_public(&node->relay_identity) ||
+            junq_identity_verify(node->relay_identity.sign_pk,
+                                 data, NODE_SEED_PREFIX_SIZE,
+                                 data + NODE_SEED_PREFIX_SIZE) != JUNQ_OK) {
+            return;
+        }
+        epoch = node_rd64(data + 4u);
+        if (!node->have_route_seed || epoch >= node->route_seed_epoch) {
+            node->route_seed_epoch = epoch;
+            memcpy(node->route_seed, data + 12u, JUNQ_BEACON_SEED_SIZE);
+            node->have_route_seed = 1;
+            printf("[system] route_seed epoch=%llu\n",
+                   (unsigned long long)epoch);
+            fflush(stdout);
+        }
+        return;
+    }
+    if (len != JUNQ_SERVICE_ROUTE_REPLY_SIZE) {
         return;
     }
     if (data[0] != 'J' || data[1] != 'R' || data[2] != 'A' ||
@@ -389,6 +461,12 @@ static void node_send_start_next(node_ctx *node, uint64_t now_ms)
             junq_pow_params_id_for_bits(active->req.pow_bits);
         client_config.ttl_ms = 60000u;
         client_config.instant = active->req.instant;
+        if (node->have_route_seed) {
+            client_config.has_pow_seed = 1;
+            client_config.pow_seed_epoch = node->route_seed_epoch;
+            memcpy(client_config.pow_seed, node->route_seed,
+                   sizeof(client_config.pow_seed));
+        }
         active->client = junq_client_new(&client_config);
         if (active->client == NULL) {
             node_send_reply(active->req.id, 0, "client_init", 0u, 0u, 0);
@@ -674,6 +752,12 @@ static int node_send_try_fallback(node_ctx *node, uint64_t now_ms)
         junq_pow_params_id_for_bits(active->req.pow_bits);
     client_config.ttl_ms = 60000u;
     client_config.instant = active->req.instant;
+    if (node->have_route_seed) {
+        client_config.has_pow_seed = 1;
+        client_config.pow_seed_epoch = node->route_seed_epoch;
+        memcpy(client_config.pow_seed, node->route_seed,
+               sizeof(client_config.pow_seed));
+    }
     active->client = junq_client_new(&client_config);
     return active->client != NULL;
 }
@@ -2165,6 +2249,19 @@ static int run_node(const char *dir, const char *passphrase, int listen,
                 junq_bs_sync_worker_tick(ctx.sync_worker, now_ms);
             }
             (void)junq_beacon_tick(beacon, now_ms);
+            if (ctx.have_relay && ctx.transport != NULL &&
+                (now_ms >= ctx.last_seed_req_ms +
+                               (ctx.have_route_seed ? 5000u : 1000u))) {
+                static const uint8_t seed_req[NODE_SEED_REQ_SIZE] = {
+                    'J', 'G', 'S', '1'
+                };
+
+                (void)junq_transport_send(ctx.transport,
+                                          &ctx.relay_node_id,
+                                          JUNQ_CHANNEL_CONTROL, seed_req,
+                                          sizeof(seed_req));
+                ctx.last_seed_req_ms = now_ms;
+            }
             node_send_tick(&ctx, now_ms);
             {
                 uint64_t epoch = 0u;

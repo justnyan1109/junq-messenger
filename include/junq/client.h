@@ -50,6 +50,15 @@ typedef struct junq_client_config {
 
     /* Request zero relay forwarding delay for this client's circuits. */
     int instant;
+
+    /*
+     * Optional externally verified finalized seed for route-ticket PoW
+     * (e.g. a leaf node that fetches the entry relay's seed over control).
+     * Zero has_pow_seed keeps using beacon's latest seed.
+     */
+    int has_pow_seed;
+    uint64_t pow_seed_epoch;
+    uint8_t pow_seed[JUNQ_BEACON_SEED_SIZE];
 } junq_client_config;
 
 typedef struct junq_client junq_client;

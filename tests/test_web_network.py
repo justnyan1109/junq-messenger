@@ -143,10 +143,12 @@ def main() -> int:
              "--listen", str(relay_port), "--bind-any",
              "--forward-delay-min-ms", "30", "--forward-delay-max-ms", "80",
              "--require-pow", "1", "--pow-min-bits", "0",
-             "--allow-instant", "1", "--name", "r"],
+             "--allow-instant", "1", "--beacon-threshold", "1",
+             "--name", "r"],
             env=env, stdout=relay_log, stderr=subprocess.STDOUT, text=True,
         )
         procs.append((relay_proc, relay_log))
+        relay_started = time.time()
         time.sleep(1.2)
         relay_hop = f"{relay_id}:{relay_dir / 'junq.pub'}"
 
@@ -179,7 +181,13 @@ def main() -> int:
                     db.get("storage", {}).get("worker_running")):
                 break
             time.sleep(0.5)
-        time.sleep(2.0)
+        # A single-relay beacon finalizes its first seed at the next 15s
+        # epoch boundary; leaf workers fetch it over the signed JGS control
+        # response and then pay a verifiable route ticket.
+        remaining = 18.0 - (time.time() - relay_started)
+        if remaining > 0:
+            time.sleep(remaining)
+        time.sleep(1.5)
 
         times = {}
         for bits, text in ((0, "net-pow-0"), (3, "net-pow-3")):

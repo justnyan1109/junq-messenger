@@ -56,6 +56,13 @@ N`. Чтобы relay проверял оплату route ticket, запусти�
 `--require-pow 1 --pow-min-bits N` (минимум N бит; `N=0` — минимум V0);
 `JUNQ_POW_PARAMS_TEST` (id 0) при этом не принимается.
 
+Relay с `--require-pow 1` проверяет route ticket и у relay-роль leaf-узлов:
+web-worker получает последний финализированный seed от своего
+`trusted-entry` relay по подписанному control-ответу `JGS2`. Одиночному
+relay для финализации эпох нужен `--beacon-threshold 1` (в федерации порог
+задаётся по числу участников beacon); без готового seed relay отклоняет
+PoW-тикеты.
+
 Для relay с повышенными требованиями к тайминг-защите можно запретить
 клиентский мгновенный режим: `--allow-instant 0` (по умолчанию `1`).
 Веб-сервер откажется слушать не-loopback адрес без `--allow-remote`;
