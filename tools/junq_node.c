@@ -40,6 +40,7 @@ typedef struct node_send_request {
     uint8_t *message;
     size_t message_len;
     int cover;
+    int instant;
     int auto_route;
     int fallback_attempted;
 } node_send_request;
@@ -382,6 +383,7 @@ static void node_send_start_next(node_ctx *node, uint64_t now_ms)
         client_config.policy = policy;
         client_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
         client_config.ttl_ms = 60000u;
+        client_config.instant = active->req.instant;
         active->client = junq_client_new(&client_config);
         if (active->client == NULL) {
             node_send_reply(active->req.id, 0, "client_init", 0u, 0u, 0);
@@ -665,6 +667,7 @@ static int node_send_try_fallback(node_ctx *node, uint64_t now_ms)
     client_config.policy = policy;
     client_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
     client_config.ttl_ms = 60000u;
+    client_config.instant = active->req.instant;
     active->client = junq_client_new(&client_config);
     return active->client != NULL;
 }
@@ -874,6 +877,7 @@ static void node_send_handle_command(node_ctx *node, uint64_t now_ms,
     const char *id;
     int cover;
     int auto_route = 0;
+    int instant = 0;
     int desired_hops = 2;
     size_t hop_count;
     size_t i;
@@ -904,11 +908,11 @@ static void node_send_handle_command(node_ctx *node, uint64_t now_ms,
     }
     if (field_count >= 6u && strcmp(fields[5], "AUTO") == 0) {
         auto_route = 1;
-        if (field_count > 7u) {
+        if (field_count > 8u) {
             node_send_reply(id, 0, "bad_request", 0u, 0u, 0);
             return;
         }
-        if (field_count == 7u) {
+        if (field_count >= 7u) {
             char *end = NULL;
             long value = strtol(fields[6], &end, 10);
 
@@ -918,6 +922,16 @@ static void node_send_handle_command(node_ctx *node, uint64_t now_ms,
                 return;
             }
             desired_hops = (int)value;
+        }
+        if (field_count == 8u) {
+            if (strcmp(fields[7], "0") == 0) {
+                instant = 0;
+            } else if (strcmp(fields[7], "1") == 0) {
+                instant = 1;
+            } else {
+                node_send_reply(id, 0, "bad_request", 0u, 0u, 0);
+                return;
+            }
         }
     } else if (field_count < 6u ||
                field_count > 5u + MAX_SEND_HOPS) {
@@ -956,6 +970,7 @@ static void node_send_handle_command(node_ctx *node, uint64_t now_ms,
         return;
     }
     req.auto_route = auto_route;
+    req.instant = instant;
     if (have_recipient_node_id) {
         req.contact_id = recipient_node_id;
     }
@@ -1142,28 +1157,35 @@ static void node_send_auto_ack(node_ctx *node, size_t contact_index,
     memcpy(payload, "JQA1\t", 5u);
     memcpy(payload + 5u, token, token_len);
     junq_policy_default(&policy);
-    req.route.hop_count = 2u;
-    req.route.hops[0].node_id = node->relay_node_id;
-    kem_pk = junq_identity_kem_pk_for(&node->relay_identity, policy.onion_kem,
-                                      &kem_pk_len);
-    if (kem_pk == NULL || kem_pk_len > sizeof(req.route.hops[0].kem_pk)) {
-        free(payload);
-        return;
-    }
-    memcpy(req.route.hops[0].kem_pk, kem_pk, kem_pk_len);
-    req.route.hops[0].kem_pk_len = kem_pk_len;
-    req.route.hops[1].node_id = node->contacts[contact_index].node_id;
-    kem_pk_len = 0u;
-    kem_pk = junq_identity_kem_pk_for(
-        &node->contacts[contact_index].identity, policy.onion_kem,
-        &kem_pk_len);
-    if (kem_pk == NULL || kem_pk_len > sizeof(req.route.hops[1].kem_pk)) {
-        free(payload);
-        return;
-    }
-    memcpy(req.route.hops[1].kem_pk, kem_pk, kem_pk_len);
-    req.route.hops[1].kem_pk_len = kem_pk_len;
     req.recipient = node->contacts[contact_index].identity;
+    req.contact_id = node->contacts[contact_index].node_id;
+    req.auto_route = 1;
+    if (!node_build_auto_route(node, &req.contact_id, &req.recipient, 3,
+                               &req.route)) {
+        req.route.hop_count = 2u;
+        req.route.hops[0].node_id = node->relay_node_id;
+        kem_pk = junq_identity_kem_pk_for(&node->relay_identity,
+                                          policy.onion_kem, &kem_pk_len);
+        if (kem_pk == NULL ||
+            kem_pk_len > sizeof(req.route.hops[0].kem_pk)) {
+            free(payload);
+            return;
+        }
+        memcpy(req.route.hops[0].kem_pk, kem_pk, kem_pk_len);
+        req.route.hops[0].kem_pk_len = kem_pk_len;
+        req.route.hops[1].node_id =
+            node->contacts[contact_index].node_id;
+        kem_pk_len = 0u;
+        kem_pk = junq_identity_kem_pk_for(&req.recipient, policy.onion_kem,
+                                          &kem_pk_len);
+        if (kem_pk == NULL ||
+            kem_pk_len > sizeof(req.route.hops[1].kem_pk)) {
+            free(payload);
+            return;
+        }
+        memcpy(req.route.hops[1].kem_pk, kem_pk, kem_pk_len);
+        req.route.hops[1].kem_pk_len = kem_pk_len;
+    }
     req.message = payload;
     req.message_len = 5u + token_len;
     req.cover = 0;

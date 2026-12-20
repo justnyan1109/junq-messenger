@@ -43,6 +43,7 @@ typedef struct junq_service_circuit {
     uint64_t expires_ms;
     uint8_t ttl;
     int final;
+    int instant;
     uint8_t return_cell[JUNQ_CELL_MAX_SIZE];
     size_t return_len;
     int used;
@@ -276,7 +277,7 @@ static junq_status junq_service_forward(junq_service *service,
                                         const junq_node_id *dst,
                                         uint32_t channel, const uint8_t *data,
                                         size_t len, uint64_t now_ms,
-                                        uint8_t budget_ttl)
+                                        uint8_t budget_ttl, int instant)
 {
     junq_service_delayed *slot = NULL;
     uint64_t delay;
@@ -284,7 +285,7 @@ static junq_status junq_service_forward(junq_service *service,
 
     if ((service->forward_delay_budget_ms == 0u &&
          service->forward_delay_max_ms == 0u) ||
-        channel == JUNQ_CHANNEL_CONTROL) {
+        channel == JUNQ_CHANNEL_CONTROL || instant != 0) {
         return junq_transport_send(service->transport, dst, channel, data,
                                    len);
     }
@@ -533,6 +534,10 @@ junq_status junq_service_on_cell(junq_service *service,
     }
     (void)cipher;
     (void)cipher_len;
+    if ((header.flags & ~JUNQ_CELL_FLAG_INSTANT) != 0u) {
+        service->stats.cells_dropped++;
+        return JUNQ_ERR_INVALID;
+    }
     if (!junq_service_cell_size_allowed(service, header.cell_size) ||
         !junq_service_kem_allowed(service, header.kem_alg)) {
         service->stats.cells_dropped++;
@@ -586,9 +591,10 @@ junq_status junq_service_on_cell(junq_service *service,
         service->stats.cells_dropped++;
         return JUNQ_ERR_ROLE;
     }
-    status = junq_service_forward(service, &peeled.next_hop,
-                                  JUNQ_CHANNEL_CELL, peeled.next_cell.bytes,
-                                  peeled.next_cell.len, now_ms, header.ttl);
+    status = junq_service_forward(
+        service, &peeled.next_hop, JUNQ_CHANNEL_CELL,
+        peeled.next_cell.bytes, peeled.next_cell.len, now_ms, header.ttl,
+        (header.flags & JUNQ_CELL_FLAG_INSTANT) != 0u);
     if (status != JUNQ_OK) {
         service->stats.cells_dropped++;
         return status;
@@ -630,7 +636,8 @@ static void junq_service_circuit_store(
     const junq_node_id *prev_hop, const junq_node_id *next_hop,
     const uint8_t key[JUNQ_KEY_SIZE],
     const uint8_t reverse_key[JUNQ_KEY_SIZE], uint8_t ttl, int final,
-    const uint8_t *return_cell, size_t return_len, uint64_t now_ms)
+    const uint8_t *return_cell, size_t return_len, uint64_t now_ms,
+    int instant)
 {
     junq_service_circuit *entry = junq_service_circuit_find(service, id,
                                                             now_ms);
@@ -663,6 +670,7 @@ static void junq_service_circuit_store(
     entry->expires_ms = now_ms + JUNQ_SERVICE_CIRCUIT_TTL_MS;
     entry->ttl = ttl;
     entry->final = final;
+    entry->instant = (instant != 0) ? 1 : 0;
     if (return_cell != NULL && return_len <= JUNQ_CELL_MAX_SIZE) {
         memcpy(entry->return_cell, return_cell, return_len);
         entry->return_len = return_len;
@@ -1870,7 +1878,7 @@ static junq_status junq_service_circuit_setup(
     inner_len = junq_service_rd16(plaintext + base);
     inner_off = ticket_off +
                 ((flags & 1u) ? JUNQ_CIRCUIT_TICKET_SIZE : 0u);
-    if ((flags & ~3u) != 0u ||
+    if ((flags & ~(1u | 2u | JUNQ_CIRCUIT_SETUP_FLAG_INSTANT)) != 0u ||
         inner_off + (size_t)inner_len > plaintext_len) {
         junq_secure_zero(data_key, sizeof(data_key));
         junq_secure_zero(plaintext, sizeof(plaintext));
@@ -1945,10 +1953,10 @@ static junq_status junq_service_circuit_setup(
             }
         }
     }
-    junq_service_circuit_store(service, header.circuit_id, src, &next_hop,
-                               data_key, reverse_key, next_ttl,
-                               junq_node_id_is_zero(&next_hop), return_cell,
-                               return_len, now_ms);
+    junq_service_circuit_store(
+        service, header.circuit_id, src, &next_hop, data_key, reverse_key,
+        next_ttl, junq_node_id_is_zero(&next_hop), return_cell, return_len,
+        now_ms, (flags & JUNQ_CIRCUIT_SETUP_FLAG_INSTANT) != 0u);
     junq_secure_zero(reverse_key, sizeof(reverse_key));
     service->stats.circuit_setups++;
     junq_secure_zero(data_key, sizeof(data_key));
@@ -1962,8 +1970,10 @@ static junq_status junq_service_circuit_setup(
         }
         memcpy(client_id.bytes, plaintext + 34u, JUNQ_NODE_ID_SIZE);
         if (return_cell != NULL && return_len != 0u) {
-            status = junq_service_forward(service, src, JUNQ_CHANNEL_CELL,
-                                          return_cell, return_len, now_ms, 0u);
+            status = junq_service_forward(
+                service, src, JUNQ_CHANNEL_CELL, return_cell, return_len,
+                now_ms, 0u,
+                (flags & JUNQ_CIRCUIT_SETUP_FLAG_INSTANT) != 0u);
             if (status == JUNQ_OK) {
                 junq_secure_zero(plaintext, sizeof(plaintext));
                 return JUNQ_OK;
@@ -2007,9 +2017,10 @@ static junq_status junq_service_circuit_setup(
                 inner_cipher_len);
         }
         if (status == JUNQ_OK) {
-            status = junq_service_forward(service, &next_hop,
-                                          JUNQ_CHANNEL_CIRCUIT, padded.bytes,
-                                          padded.len, now_ms, header.ttl);
+            status = junq_service_forward(
+                service, &next_hop, JUNQ_CHANNEL_CIRCUIT, padded.bytes,
+                padded.len, now_ms, header.ttl,
+                (flags & JUNQ_CIRCUIT_SETUP_FLAG_INSTANT) != 0u);
         }
     }
     junq_secure_zero(plaintext, sizeof(plaintext));
@@ -2176,8 +2187,9 @@ static junq_status junq_service_circuit_data(
             return JUNQ_ERR_INVALID;
         }
         if (ack_cell != NULL && ack_len != 0u) {
-            status = junq_service_forward(service, src, JUNQ_CHANNEL_CELL,
-                                          ack_cell, ack_len, now_ms, 0u);
+            status = junq_service_forward(
+                service, src, JUNQ_CHANNEL_CELL, ack_cell, ack_len, now_ms,
+                0u, entry->instant);
             if (status != JUNQ_OK) {
                 junq_secure_zero(plaintext, sizeof(plaintext));
                 service->stats.circuit_drops++;
@@ -2222,10 +2234,10 @@ static junq_status junq_service_circuit_data(
                 &next_cell, header.cell_size, &next_header,
                 plaintext + JUNQ_CIRCUIT_DATA_LAYER_COMMON, inner_len);
             if (status == JUNQ_OK) {
-                status = junq_service_forward(service, &next_hop,
-                                              JUNQ_CHANNEL_CIRCUIT,
-                                              next_cell.bytes, next_cell.len,
-                                              now_ms, header.ttl);
+                status = junq_service_forward(
+                    service, &next_hop, JUNQ_CHANNEL_CIRCUIT,
+                    next_cell.bytes, next_cell.len, now_ms, header.ttl,
+                    entry->instant);
             }
         }
         junq_secure_zero(plaintext, sizeof(plaintext));
@@ -2267,10 +2279,9 @@ static junq_status junq_service_circuit_data(
             &next_cell, header.cell_size, &next_header,
             plaintext + JUNQ_CIRCUIT_DATA_LAYER_COMMON, inner_len);
         if (status == JUNQ_OK) {
-            status = junq_service_forward(service, &next_hop,
-                                          JUNQ_CHANNEL_CIRCUIT,
-                                          next_cell.bytes, next_cell.len,
-                                          now_ms, header.ttl);
+            status = junq_service_forward(
+                service, &next_hop, JUNQ_CHANNEL_CIRCUIT, next_cell.bytes,
+                next_cell.len, now_ms, header.ttl, entry->instant);
         }
     }
     service->stats.circuit_cells++;
@@ -2325,9 +2336,9 @@ static junq_status junq_service_reverse_packet(
         service->stats.circuit_drops++;
         return status;
     }
-    status = junq_service_forward(service, &entry->prev_hop,
-                                  JUNQ_CHANNEL_CIRCUIT, wrapped, wrapped_len,
-                                  now_ms, 0u);
+    status = junq_service_forward(
+        service, &entry->prev_hop, JUNQ_CHANNEL_CIRCUIT, wrapped, wrapped_len,
+        now_ms, 0u, entry->instant);
     if (status != JUNQ_OK) {
         service->stats.circuit_drops++;
         return status;
@@ -2362,9 +2373,9 @@ junq_status junq_service_circuit_send_reverse(
     if (status != JUNQ_OK) {
         return status;
     }
-    return junq_service_forward(service, &entry->prev_hop,
-                                JUNQ_CHANNEL_CIRCUIT, wrapped, wrapped_len,
-                                now_ms, 0u);
+    return junq_service_forward(
+        service, &entry->prev_hop, JUNQ_CHANNEL_CIRCUIT, wrapped, wrapped_len,
+        now_ms, 0u, entry->instant);
 }
 
 static junq_status junq_service_on_circuit(

@@ -1712,15 +1712,23 @@ class AppState:
                                contact: dict, network: dict,
                                pending_meta: dict | None = None) -> bool:
         self.sync_inbox_worker()
-        relay_hop = str(network.get("relay_hop", "")).strip()
-        contact_hop = (f"{contact.get('node_id', '')}:"
-                       f"{contact.get('pub_file', '')}")
-        hops = [relay_hop, contact_hop] if relay_hop else [contact_hop]
         pub_file = str(contact.get("pub_file", ""))
+        contact_id = str(contact.get("node_id", "")).strip()
         send_id = new_id("r")
-        line = "\t".join([
-            "SEND", send_id, "0", pub_file, payload.hex(),
-        ] + hops) + "\n"
+        if contact_id:
+            line = "\t".join([
+                "SEND", send_id, "0", f"{contact_id}:{pub_file}",
+                payload.hex(), "AUTO", "3", "0",
+            ]) + "\n"
+            default_hops = 3
+        else:
+            relay_hop = str(network.get("relay_hop", "")).strip()
+            contact_hop = f"{contact.get('node_id', '')}:{pub_file}"
+            hops = [relay_hop, contact_hop] if relay_hop else [contact_hop]
+            line = "\t".join([
+                "SEND", send_id, "0", pub_file, payload.hex(),
+            ] + hops) + "\n"
+            default_hops = len(hops)
         with self.inbox_lock:
             proc = self.inbox_process
             if proc is None or proc.poll() is not None or proc.stdin is None:
@@ -1729,7 +1737,7 @@ class AppState:
                 meta = dict(pending_meta)
                 meta.setdefault("kind", "receipt")
                 meta.setdefault("chat_id", chat_id)
-                meta.setdefault("hops", len(hops))
+                meta.setdefault("hops", default_hops)
                 meta.setdefault("cover", False)
                 meta.setdefault("payload_hex", payload.hex())
                 meta.setdefault("attempt", 1)
@@ -2109,6 +2117,7 @@ class AppState:
         pow_bits: int = 0,
         hops: int = 3,
         cover: bool = False,
+        instant: bool = False,
     ) -> tuple[list[dict], dict] | tuple[None, None]:
         submit_args = None
         with self.lock:
@@ -2151,6 +2160,7 @@ class AppState:
                     "pow": p,
                     "route": r,
                     "cover": cover,
+                    "instant": bool(instant),
                     "stages": make_stages(True, "sent", ts, pow_bits,
                                           actual_hops, cover),
                 }
@@ -2159,12 +2169,14 @@ class AppState:
                     f"(service map, цель {max(1, min(3, int(hops)))} хоп(а)) · relay "
                     f"{short_node(relay_id)} → exit {short_node(contact_id)}"
                 )
+                if instant:
+                    message["stages"][2]["detail"] += " · мгновенно (без задержек)"
                 added = [message]
                 chat.setdefault("messages", []).append(message)
                 self._save_locked()
                 summary = make_summary(chat)
                 submit_args = (chat_id, message["id"], text, contact,
-                               dict(network), cover, hops)
+                               dict(network), cover, hops, bool(instant))
             else:
                 r = route_meta(hops, cover)
                 message = {
@@ -2177,6 +2189,7 @@ class AppState:
                     "pow": p,
                     "route": r,
                     "cover": r["cover"],
+                    "instant": False,
                     "stages": make_stages(True, "sent", ts, pow_bits, hops,
                                           cover),
                 }
@@ -2201,7 +2214,8 @@ class AppState:
 
     def _submit_real_send(self, chat_id: str, message_id: str, text: str,
                           contact: dict, network: dict, cover: bool,
-                          desired_hops: int = 2) -> None:
+                          desired_hops: int = 2,
+                          instant: bool = False) -> None:
         self.sync_inbox_worker()
         desired_hops = max(1, min(3, int(desired_hops)))
         contact_id = str(contact.get("node_id", "")).strip()
@@ -2212,6 +2226,7 @@ class AppState:
         line = "\t".join([
             "SEND", send_id, "1" if cover else "0",
             to_spec, message_hex, "AUTO", str(desired_hops),
+            "1" if instant else "0",
         ]) + "\n"
         failure = None
         with self.inbox_lock:
@@ -2225,6 +2240,7 @@ class AppState:
                         "message_id": message_id,
                         "hops": desired_hops,
                         "cover": cover,
+                        "instant": bool(instant),
                     }
                     proc.stdin.write(line)
                     proc.stdin.flush()
@@ -2283,12 +2299,16 @@ class AppState:
                                     detail_route = (
                                         f"{route.get('peer', '')} · {chain}"
                                     ).strip(" ·")
+                                    if msg.get("instant"):
+                                        detail_route += " · мгновенно (без задержек)"
                                     stage["detail"] = detail_route
                         detail = f"junq-node control · {actual_hops} хопа (onion)"
                         if chain:
                             detail += f" · {chain}"
                         if cover:
                             detail += " · Cover"
+                        if msg.get("instant"):
+                            detail += " · мгновенно (без задержек)"
                         if not any(s.get("key") == "sent_network"
                                    for s in stages):
                             stages.append({
@@ -3259,9 +3279,10 @@ class Handler(http_server.BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "bad_options"})
                 return
             cover = bool(options.get("cover", False))
+            instant = bool(options.get("instant", False))
             try:
                 messages_added, chat = self.app.send_message(
-                    m.group(1), text, pow_bits, hops, cover)
+                    m.group(1), text, pow_bits, hops, cover, instant)
             except ValueError as exc:
                 self._send_json(400, {"error": str(exc)})
                 return

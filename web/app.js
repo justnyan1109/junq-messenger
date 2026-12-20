@@ -22,7 +22,7 @@
     settingsOriginalTheme: "light",
     newChatOpen: false,
     toastTimer: null,
-    compose: { powBits: 1, hops: 3, cover: true },
+    compose: { powBits: 1, hops: 3, cover: true, instant: false },
     eventSource: null,
     detailsMessageId: null,
     tokens: [],
@@ -232,6 +232,9 @@
       `Маршрут: ${r.hops} ${r.hops === 1 ? "хоп" : "хопа"} · ${durationLabel(r.budgetMs)}`;
     el("opt-cover-label").textContent = r.cover ? "Cover: вкл" : "Cover: выкл";
     el("opt-cover").classList.toggle("active", r.cover);
+    el("opt-instant-label").textContent =
+      state.compose.instant ? "Мгновенно: вкл" : "Мгновенно: выкл";
+    el("opt-instant").classList.toggle("active", !!state.compose.instant);
   }
 
   function formatDivider(ts) {
@@ -1171,6 +1174,7 @@
               pow_bits: state.compose.powBits,
               hops: state.compose.hops,
               cover: state.compose.cover,
+              instant: state.compose.instant,
             },
           },
         }
@@ -1330,6 +1334,8 @@
     addRow("Тип", msg.out ? "исходящее" : "входящее");
     addRow("Транспорт", msg.transport === "junq"
       ? "junq network (onion)" : "локальный прототип");
+    addRow("Задержка relay", msg.instant
+      ? "мгновенно (без задержек)" : "обычная (решает relay)");
     grid.appendChild(infoCard);
 
     body.appendChild(grid);
@@ -1666,6 +1672,13 @@
       state.compose.cover = !state.compose.cover;
       updateComposeUi();
       toast(state.compose.cover ? "Cover-маскировка включена" : "Cover-маскировка выключена");
+    });
+    el("opt-instant").addEventListener("click", () => {
+      state.compose.instant = !state.compose.instant;
+      updateComposeUi();
+      toast(state.compose.instant
+        ? "Мгновенный режим: relay не будут задерживать сообщение"
+        : "Обычный режим: задержки relay включены");
     });
 
     document.querySelectorAll(".composer-icon").forEach((btn) => {

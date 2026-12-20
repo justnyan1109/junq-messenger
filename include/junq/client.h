@@ -47,6 +47,9 @@ typedef struct junq_client_config {
     /* Reopen rate limit: zero => burst 4, one token per 60 s. */
     uint32_t reopen_burst;
     uint64_t reopen_refill_ms;
+
+    /* Request zero relay forwarding delay for this client's circuits. */
+    int instant;
 } junq_client_config;
 
 typedef struct junq_client junq_client;

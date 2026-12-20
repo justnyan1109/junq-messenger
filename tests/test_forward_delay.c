@@ -165,6 +165,44 @@ int main(void)
     }
     JUNQ_TEST_CHECK_EQ(distinct, 1u);
 
+    /* Instant cell flag bypasses relay delay on every hop. */
+    {
+        uint64_t before0 = junq_service_stats_get(services[0])->delayed;
+        uint64_t before1 = junq_service_stats_get(services[1])->delayed;
+        uint8_t envelope[JUNQ_ENVELOPE_MAX_SIZE];
+        size_t envelope_len = junq_policy_envelope_size(&policy);
+        junq_cell cell;
+        size_t hop;
+
+        JUNQ_TEST_CHECK_EQ(junq_random(envelope, envelope_len), JUNQ_OK);
+        envelope[0] = JUNQ_ENVELOPE_VERSION;
+        envelope[1] = (uint8_t)policy.e2e_kem;
+        envelope[2] = (uint8_t)policy.e2e_sig;
+        envelope[3] = (uint8_t)JUNQ_ENVELOPE_DATA;
+        JUNQ_TEST_CHECK_EQ(
+            junq_onion_build_ex(&route, &policy, envelope, envelope_len, NULL,
+                                JUNQ_CELL_FLAG_INSTANT, &cell),
+            JUNQ_OK);
+        ctx.count = 0u;
+        JUNQ_TEST_CHECK_EQ(junq_service_on_cell(services[0], &sender_id,
+                                                cell.bytes, cell.len, 6100u),
+                           JUNQ_OK);
+        JUNQ_TEST_CHECK_EQ(junq_service_stats_get(services[0])->delayed,
+                           before0);
+        for (hop = 0u; hop < 3u; hop++) {
+            (void)junq_transport_poll(transports[hop], 6100u, 64u);
+        }
+        JUNQ_TEST_CHECK_EQ(ctx.count, 1u);
+        JUNQ_TEST_CHECK_EQ(junq_service_stats_get(services[1])->delayed,
+                           before1);
+        JUNQ_TEST_CHECK_EQ(ctx.times[0], 6100u);
+        /* Unsupported flag bits are rejected by onion cell build. */
+        JUNQ_TEST_CHECK_EQ(
+            junq_onion_build_ex(&route, &policy, envelope, envelope_len, NULL,
+                                2u, &cell),
+            JUNQ_ERR_INVALID);
+    }
+
     /* Invalid explicit delay configuration is rejected. */
     {
         junq_service_config config;

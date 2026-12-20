@@ -51,6 +51,7 @@ struct junq_client {
     uint32_t reopen_tokens;
     uint64_t reopen_refill_ms;
     uint64_t reopen_last_ms;
+    int instant;
     junq_client_stats stats;
 };
 
@@ -91,6 +92,7 @@ junq_client *junq_client_new(const junq_client_config *config)
             ? JUNQ_CLIENT_DEFAULT_REOPEN_REFILL_MS
             : config->reopen_refill_ms;
     client->reopen_tokens = client->reopen_burst;
+    client->instant = (config->instant != 0) ? 1 : 0;
     if (config->batch_interval_ms != 0u) {
         client->batch_interval_ms = config->batch_interval_ms;
         client->batch_max = (config->batch_max == 0u)
@@ -202,8 +204,9 @@ junq_status junq_client_send_onion(
     if (status != JUNQ_OK) {
         return status;
     }
-    status = junq_onion_build(route, &client->policy, envelope, envelope_len,
-                              &ticket, &cell);
+    status = junq_onion_build_ex(
+        route, &client->policy, envelope, envelope_len, &ticket,
+        client->instant ? JUNQ_CELL_FLAG_INSTANT : 0u, &cell);
     if (status != JUNQ_OK) {
         return status;
     }
@@ -261,8 +264,9 @@ junq_status junq_client_send_cover(junq_client *client,
     envelope[1] = (uint8_t)client->policy.e2e_kem;
     envelope[2] = (uint8_t)client->policy.e2e_sig;
     envelope[3] = (uint8_t)JUNQ_ENVELOPE_COVER;
-    status = junq_onion_build(route, &client->policy, envelope, envelope_len,
-                              NULL, &cell);
+    status = junq_onion_build_ex(
+        route, &client->policy, envelope, envelope_len, NULL,
+        client->instant ? JUNQ_CELL_FLAG_INSTANT : 0u, &cell);
     if (status != JUNQ_OK) {
         return status;
     }
@@ -909,8 +913,9 @@ static junq_status junq_client_build_return_envelope(
     if (status != JUNQ_OK) {
         return status;
     }
-    return junq_onion_build(&return_route, &return_policy, envelope,
-                            envelope_len, NULL, out_cell);
+    return junq_onion_build_ex(
+        &return_route, &return_policy, envelope, envelope_len, NULL,
+        client->instant ? JUNQ_CELL_FLAG_INSTANT : 0u, out_cell);
 }
 
 static junq_status junq_client_build_return_ack(
@@ -1084,16 +1089,18 @@ static junq_status junq_circuit_open_internal(
             memcpy(plaintext, route->hops[idx + 1u].node_id.bytes,
                    JUNQ_NODE_ID_SIZE);
             plaintext[32] = (uint8_t)(ttl - 1u);
-            plaintext[33] = (uint8_t)((with_ticket ? 1u : 0u) |
-                                      (with_return ? 2u : 0u));
+            plaintext[33] = (uint8_t)(
+                (with_ticket ? 1u : 0u) | (with_return ? 2u : 0u) |
+                (client->instant ? JUNQ_CIRCUIT_SETUP_FLAG_INSTANT : 0u));
             if (return_cell.len == 0u) {
                 memcpy(plaintext + 34u, local_id->bytes, JUNQ_NODE_ID_SIZE);
             }
             memcpy(plaintext + 66u, cell_id[idx + 1u], JUNQ_CELL_ID_SIZE);
             memcpy(plaintext + 82u, kem_ct[idx + 1u], ct_len);
         } else {
-            plaintext[33] = (uint8_t)((with_ticket ? 1u : 0u) |
-                                      (with_return ? 2u : 0u));
+            plaintext[33] = (uint8_t)(
+                (with_ticket ? 1u : 0u) | (with_return ? 2u : 0u) |
+                (client->instant ? JUNQ_CIRCUIT_SETUP_FLAG_INSTANT : 0u));
             if (return_cell.len == 0u) {
                 memcpy(plaintext + 34u, local_id->bytes, JUNQ_NODE_ID_SIZE);
             }

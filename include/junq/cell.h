@@ -38,6 +38,9 @@ extern "C" {
 #define JUNQ_CELL_CIPHER_LEN_OFFSET 26u
 #define JUNQ_CELL_KEM_CT_OFFSET 28u
 
+/* Cell header flag: relay forwards this onion cell without mix delay. */
+#define JUNQ_CELL_FLAG_INSTANT 1u
+
 typedef enum junq_cell_type {
     JUNQ_CELL_DATA = 1,
     JUNQ_CELL_COVER = 2,

@@ -381,7 +381,7 @@ static int load_trusted_entry(const char *arg,
 static int send_message(const char *dir, const char *passphrase,
                         const char *peer_text, const char *const *hops,
                         size_t hop_count, const char *to_file,
-                        const char *message, uint64_t wait_ms)
+                        const char *message, uint64_t wait_ms, int instant)
 {
     jnet_identity jnet_id;
     junq_identity junq_id;
@@ -469,6 +469,7 @@ static int send_message(const char *dir, const char *passphrase,
     client_config.policy.hop_count = (uint8_t)hop_count;
     client_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
     client_config.ttl_ms = 60000u;
+    client_config.instant = instant;
     client = junq_client_new(&client_config);
     if (client == NULL) {
         fprintf(stderr, "cannot create client\n");
@@ -585,7 +586,7 @@ static int chat_mode(const char *dir, const char *passphrase,
                      size_t hop_count, const char *to_file,
                      const char *trusted_entry, const char *name,
                      const char *peer_name, const char *initial_message,
-                     int once)
+                     int once, int instant)
 {
     jnet_identity jnet_id;
     junq_identity junq_id;
@@ -682,6 +683,7 @@ static int chat_mode(const char *dir, const char *passphrase,
     client_config.policy.hop_count = (uint8_t)hop_count;
     client_config.pow_params_id = JUNQ_POW_PARAMS_TEST;
     client_config.ttl_ms = 60000u;
+    client_config.instant = instant;
     client = junq_client_new(&client_config);
     if (client == NULL) {
         fprintf(stderr, "cannot create client\n");
@@ -2373,6 +2375,7 @@ int main(int argc, char **argv)
     int fc_put = 0;
     int fc_get = 0;
     int once = 0;
+    int instant = 0;
     int i;
 
     signal(SIGINT, on_signal);
@@ -2485,6 +2488,8 @@ int main(int argc, char **argv)
             message = argv[++i];
         } else if (strcmp(argv[i], "--wait-ms") == 0 && i + 1 < argc) {
             wait_ms = strtoull(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--instant") == 0) {
+            instant = 1;
         } else if (strcmp(argv[i], "--help") == 0) {
             usage();
             return 0;
@@ -2537,13 +2542,13 @@ int main(int argc, char **argv)
             }
             return chat_mode(dir, passphrase, peer, hops, hop_count,
                              to_file, trusted_entry, name, peer_name,
-                             message, once);
+                             message, once, instant);
         }
         if (message == NULL) {
             fprintf(stderr, "--send needs --message\n");
             return 2;
         }
         return send_message(dir, passphrase, peer, hops, hop_count, to_file,
-                            message, wait_ms);
+                            message, wait_ms, instant);
     }
 }

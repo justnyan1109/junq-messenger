@@ -131,6 +131,17 @@ junq_status junq_onion_build(const junq_onion_route *route,
                              const junq_route_ticket *ticket,
                              junq_cell *out_cell)
 {
+    return junq_onion_build_ex(route, policy, envelope, envelope_len,
+                               ticket, 0u, out_cell);
+}
+
+junq_status junq_onion_build_ex(const junq_onion_route *route,
+                                const junq_policy *policy,
+                                const uint8_t *envelope, size_t envelope_len,
+                                const junq_route_ticket *ticket,
+                                uint16_t cell_flags,
+                                junq_cell *out_cell)
+{
     uint8_t kem_ct[JUNQ_ONION_MAX_HOPS][JUNQ_HYBRID_KEM_CIPHERTEXT_SIZE];
     uint8_t shared[JUNQ_ONION_MAX_HOPS][JUNQ_KEY_SIZE];
     uint8_t cell_id[JUNQ_ONION_MAX_HOPS][JUNQ_CELL_ID_SIZE];
@@ -152,7 +163,8 @@ junq_status junq_onion_build(const junq_onion_route *route,
     if (route == NULL || policy == NULL || envelope == NULL ||
         out_cell == NULL || route->hop_count == 0u ||
         route->hop_count > JUNQ_ONION_MAX_HOPS ||
-        route->hop_count != policy->hop_count) {
+        route->hop_count != policy->hop_count ||
+        (cell_flags & ~JUNQ_CELL_FLAG_INSTANT) != 0u) {
         return JUNQ_ERR_INVALID;
     }
     status = junq_policy_validate(policy);
@@ -229,7 +241,7 @@ junq_status junq_onion_build(const junq_onion_route *route,
         header.version = JUNQ_CELL_VERSION;
         header.kem_alg = policy->onion_kem;
         header.type = JUNQ_CELL_DATA;
-        header.flags = 0u;
+        header.flags = cell_flags;
         memcpy(header.cell_id, cell_id[idx], JUNQ_CELL_ID_SIZE);
         header.ttl = (uint8_t)ttl;
         header.cell_size = policy->cell_size;
@@ -406,7 +418,7 @@ junq_status junq_onion_peel(const junq_identity *relay,
         next_header.version = JUNQ_CELL_VERSION;
         next_header.kem_alg = header.kem_alg;
         next_header.type = JUNQ_CELL_DATA;
-        next_header.flags = 0u;
+        next_header.flags = header.flags & JUNQ_CELL_FLAG_INSTANT;
         memcpy(next_header.cell_id, next_cell_id, JUNQ_CELL_ID_SIZE);
         next_header.ttl = next_ttl;
         next_header.cell_size = (uint32_t)cell->len;

@@ -61,6 +61,15 @@ junq_status junq_onion_build(const junq_onion_route *route,
                              const junq_route_ticket *ticket,
                              junq_cell *out_cell);
 
+/* Same as junq_onion_build, with an explicit cell header flags mask
+ * (JUNQ_CELL_FLAG_INSTANT requests zero relay delay). */
+junq_status junq_onion_build_ex(const junq_onion_route *route,
+                                const junq_policy *policy,
+                                const uint8_t *envelope, size_t envelope_len,
+                                const junq_route_ticket *ticket,
+                                uint16_t cell_flags,
+                                junq_cell *out_cell);
+
 /*
  * Peels one layer with the relay's identity. The cell carries its KEM suite
  * and size, so the relay can parse what the client chose.
