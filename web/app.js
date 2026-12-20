@@ -621,7 +621,11 @@
       return text;
     }
     if (path === "get") {
-      const lines = [`BS get: ${data.ok ? "OK" : "ошибка"} · column=${data.column ?? "—"} · bytes=${data.bytes ?? 0} · records=${data.records ?? 0}`];
+      const columns = (data.columns || []).map((c) => c.column);
+      const colsLabel = columns.length > 1
+        ? columns.join(",")
+        : (data.column ?? "—");
+      const lines = [`BS get: ${data.ok ? "OK" : "ошибка"} · column=${colsLabel} · bytes=${data.bytes ?? 0} · records=${data.records ?? 0}`];
       for (const m of data.messages || []) lines.push(`record ${m.index}: ${m.text}`);
       if (data.error) lines.push(data.error);
       return lines.join("\n");

@@ -111,6 +111,10 @@ def offline_mailbox_salt(node_a: str, node_b: str) -> str:
     ).hexdigest()[:32]
 
 
+# Offline mailbox reads the current and previous hour-start columns.
+OFFLINE_MAILBOX_HOURS = 2
+
+
 def valid_hop_spec(spec: str) -> bool:
     text = str(spec or "").strip()
     if ":" not in text:
@@ -1337,9 +1341,20 @@ class AppState:
         ctx = self._storage_cli_context(params)
         salt = str(params.get("salt", "")).strip()
         column_val = params.get("column")
+        hours_val = params.get("hours")
+        hours = 1
+        if hours_val is not None and str(hours_val).strip() != "":
+            try:
+                hours = int(hours_val)
+            except (TypeError, ValueError):
+                raise ValueError("bad_hours")
+            if hours < 1 or hours > 2:
+                raise ValueError("bad_hours")
         op_args = ["--bs-get", "--bs", ctx["mode"], "--bs-columns",
                    str(ctx["columns"])]
         if column_val is not None and str(column_val).strip() != "":
+            if hours > 1:
+                raise ValueError("bad_hours")
             try:
                 col = int(column_val)
             except (TypeError, ValueError):
@@ -1353,16 +1368,25 @@ class AppState:
             if len(salt.encode("utf-8")) > 64:
                 raise ValueError("bad_salt")
             op_args.extend(["--salt", salt])
+            if hours > 1:
+                op_args.extend(["--bs-hours", str(hours)])
         op_args.extend(["--wait-ms", "15000"])
         rc, out, err = self._run_storage_cli(ctx, op_args)
-        column = None
+        columns = []
         byte_count = 0
         record_count = 0
-        m = re.search(r"column column=(\d+) bytes=(\d+) records=(\d+)", out)
-        if m:
-            column = int(m.group(1))
-            byte_count = int(m.group(2))
-            record_count = int(m.group(3))
+        for line in out.splitlines():
+            cm = re.match(r"column column=(\d+) bytes=(\d+) records=(\d+)",
+                          line)
+            if cm:
+                col_bytes = int(cm.group(2))
+                col_records = int(cm.group(3))
+                columns.append({"column": int(cm.group(1)),
+                                "bytes": col_bytes,
+                                "records": col_records})
+                byte_count += col_bytes
+                record_count += col_records
+        column = columns[0]["column"] if columns else None
         messages = []
         for line in out.splitlines():
             rm = re.match(r"record (\d+): (.*)", line)
@@ -1370,13 +1394,16 @@ class AppState:
                 messages.append({"index": int(rm.group(1)),
                                  "text": rm.group(2)})
         ok = rc == 0
-        self.audit("storage_get",
-                   f"{ctx['mode']} col={column} records={len(messages)} ok={int(ok)}")
+        self.audit(
+            "storage_get",
+            f"{ctx['mode']} cols={[c['column'] for c in columns]} "
+            f"records={len(messages)} ok={int(ok)}")
         return {
             "ok": ok,
             "rc": rc,
             "mode": ctx["mode"],
             "column": column,
+            "columns": columns,
             "bytes": byte_count,
             "records": record_count,
             "messages": messages,
@@ -2012,6 +2039,7 @@ class AppState:
             params = {
                 "mode": "global",
                 "salt": salt,
+                "hours": OFFLINE_MAILBOX_HOURS,
                 "columns": cfg.get("columns", 8),
                 "target_hop": cfg.get("target_hop", ""),
                 "peer": cfg.get("peer", ""),
@@ -2065,6 +2093,7 @@ class AppState:
                 "name": item["name"],
                 "ok": bool(res.get("ok")),
                 "column": res.get("column"),
+                "columns": res.get("columns", []),
                 "records": res.get("records"),
                 "delivered": delivered,
                 "receipts": receipts,
@@ -2799,7 +2828,7 @@ class Handler(http_server.BaseHTTPRequestHandler):
         client_errors = (
             "network_not_configured", "bad_message", "bad_recipient",
             "bad_salt", "bad_column", "bad_mode", "bad_columns",
-            "bad_target_hop", "bad_from_epoch", "bad_peer",
+            "bad_target_hop", "bad_from_epoch", "bad_peer", "bad_hours",
         )
         if code in client_errors:
             self._send_json(400, {"error": code})

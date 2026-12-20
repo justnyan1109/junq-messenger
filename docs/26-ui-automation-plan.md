@@ -176,7 +176,11 @@ passphrase ключом от PIN), реальные сетевые контак�
    - ✅ доставка ACK/read для офлайн-сообщений через BS-mailbox, если
      отправитель офлайн (`JQA1`/`JQR1` в его столбце; live: A офлайн →
      B из BS → квитанции в BS → A вернулся → `Прочитано`);
-   - ⏳ кросс-часовое чтение mailbox'а (сейчас текущий hour-start столбец);
+   - ✅ кросс-часовое чтение mailbox'а: `junq-client --bs-get --bs-hours 1|2`
+     (и `hours` в `/api/junq/storage/get`) сканирует текущий и предыдущий
+     hour-start столбцы по seed-истории (cap 512 записей); offline-check
+     использует `hours=2`; live WSL: запись в столбце предыдущего часа
+     доставлена в чат (`offline=true`), `CROSS_HOUR_OK`;
    - ⏳ авто-синхронизация `BS-global` и seed-history по расписанию из UI.
    - Критерий: live-сценарий cross-federation из UI/API (частично —
      офлайн-обмен через BS-global между двумя веб-профилями проверен).

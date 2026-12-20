@@ -18,6 +18,8 @@
 #include "circuit/circuit_wire.h"
 
 #define MAX_HOPS 3u
+#define MAX_BS_HOURS 2u
+#define MAX_HISTORY_ENTRIES 512u
 #define MAX_PROXY_RESPONSES 32u
 #define PROXY_HISTORY_REQ_SIZE 65536u
 #define PROXY_BS_RX_MAX (2u * 1024u * 1024u)
@@ -71,7 +73,7 @@ static void usage(void)
          "              [--to PUB_FILE] [--message TEXT] [--salt TEXT]\n"
          "              [--column N] [--from-epoch N] [--cover-ms N]\n"
          "              [--history-out FILE] [--open-wait-ms N]\n"
-         "              [--bs-columns N]\n"
+         "              [--bs-columns N] [--bs-hours 1|2]\n"
          "\n"
          "ENV must contain the identity passphrase (default JUNQ_PASS).");
 }
@@ -1225,7 +1227,7 @@ static int proxy_get_column_raw(junq_client *client, junq_circuit *circuit,
                                       &payload, &payload_len) == JUNQ_OK &&
                 reply.request_id == 2u &&
                 reply.op == (uint8_t)JUNQ_BLIND_OP_ERROR) {
-                *out_error = 1;
+                *out_error = (int)reply.result;
                 return 0;
             }
         }
@@ -1419,7 +1421,7 @@ static int proxy_mode(const char *dir, const char *passphrase,
                       uint32_t column_arg, uint64_t from_epoch,
                       uint64_t wait_ms, uint64_t cover_ms,
                       const char *history_out, uint64_t open_wait_ms,
-                      uint32_t bs_columns)
+                      uint32_t bs_columns, uint32_t bs_hours)
 {
     jnet_identity jnet_id;
     junq_identity junq_id;
@@ -1442,16 +1444,17 @@ static int proxy_mode(const char *dir, const char *passphrase,
     uint64_t deadline_ms;
     junq_service_trusted_entry trusted;
     junq_seedchain_allowlist_entry allowlist[1];
-    junq_seedchain_entry history[128];
+    junq_seedchain_entry history[MAX_HISTORY_ENTRIES];
     junq_seedchain_checkpoint checkpoint;
     size_t history_count = 0u;
     junq_storage_params params;
     uint8_t seed_hour[JUNQ_HASH_SIZE];
+    uint8_t hour_seeds[MAX_BS_HOURS][JUNQ_HASH_SIZE];
+    int have_hour_seeds[MAX_BS_HOURS];
     uint8_t *record = NULL;
     uint8_t *rx = NULL;
     uint8_t *opened = NULL;
     size_t record_len = 0u;
-    size_t rx_len = 0u;
     uint32_t col = column_arg;
     const char *salt_text = (salt != NULL) ? salt : "junq-cli-salt";
     uint64_t now_ms = 0u;
@@ -1468,6 +1471,17 @@ static int proxy_mode(const char *dir, const char *passphrase,
     memset(&trusted, 0, sizeof(trusted));
     memset(&cover, 0, sizeof(cover));
     memset(&checkpoint, 0, sizeof(checkpoint));
+    memset(seed_hour, 0, sizeof(seed_hour));
+    memset(hour_seeds, 0, sizeof(hour_seeds));
+    memset(have_hour_seeds, 0, sizeof(have_hour_seeds));
+    if (bs_hours < 1u || bs_hours > MAX_BS_HOURS) {
+        fprintf(stderr, "--bs-hours must be 1..%u\n", MAX_BS_HOURS);
+        return 2;
+    }
+    if (bs_hours > 1u && (!do_bs_get || have_column)) {
+        fprintf(stderr, "--bs-hours > 1 needs --bs-get without --column\n");
+        return 2;
+    }
     if (hop_count == 0u || hop_count > MAX_HOPS) {
         fprintf(stderr, "--hop must be given 1..3 times\n");
         return 2;
@@ -1667,6 +1681,7 @@ static int proxy_mode(const char *dir, const char *passphrase,
     if (do_history || do_bs_put || do_fc_put || do_fc_get ||
         (do_bs_get && !have_column)) {
         uint64_t fetch_from = from_epoch;
+        uint64_t epochs_per_hour = 0u;
         int need_hour = do_bs_put || do_fc_put || do_fc_get ||
                         (do_bs_get && !have_column);
 
@@ -1674,16 +1689,26 @@ static int proxy_mode(const char *dir, const char *passphrase,
             junq_storage_params_default(&params);
             if (junq_clock_now_ms(&clock, &now_ms) != JUNQ_OK ||
                 junq_storage_hour_seed_epoch(&params, now_ms,
-                                             &hour_epoch) != JUNQ_OK) {
+                                             &hour_epoch) != JUNQ_OK ||
+                params.epoch_ms == 0u ||
+                3600000u % params.epoch_ms != 0u) {
                 fprintf(stderr, "cannot compute hour epoch\n");
                 goto cleanup;
             }
-            fetch_from = (hour_epoch > 0u) ? hour_epoch - 1u : 0u;
+            epochs_per_hour = 3600000u / params.epoch_ms;
+            {
+                uint64_t span = (uint64_t)(bs_hours - 1u) * epochs_per_hour;
+                uint64_t earliest =
+                    (hour_epoch > span) ? hour_epoch - span : 0u;
+
+                fetch_from = (earliest > 0u) ? earliest - 1u : 0u;
+            }
         }
         if (!proxy_fetch_history(
                 client, &circuit, &ctx, transport, service, &clock, &cover,
                 &route.hops[hop_count - 1u].node_id, fetch_from, wait_ms,
-                open_wait_ms, history, 128u, &history_count, &checkpoint)) {
+                open_wait_ms, history, MAX_HISTORY_ENTRIES, &history_count,
+                &checkpoint)) {
             fprintf(stderr, "seed history request failed (bad=%u)\n",
                     ctx.proxy_bad);
             goto cleanup;
@@ -1702,12 +1727,25 @@ static int proxy_mode(const char *dir, const char *passphrase,
             }
         }
         if (need_hour) {
-            for (i = 0u; i < history_count; i++) {
-                if (history[i].epoch == hour_epoch) {
-                    memcpy(seed_hour, history[i].seed, sizeof(seed_hour));
-                    have_seed_hour = 1;
-                    break;
+            size_t k;
+
+            for (k = 0u; k < (size_t)bs_hours; k++) {
+                uint64_t back = (uint64_t)k * epochs_per_hour;
+                uint64_t target =
+                    (hour_epoch > back) ? hour_epoch - back : 0u;
+
+                for (i = 0u; i < history_count; i++) {
+                    if (history[i].epoch == target) {
+                        memcpy(hour_seeds[k], history[i].seed,
+                               JUNQ_HASH_SIZE);
+                        have_hour_seeds[k] = 1;
+                        break;
+                    }
                 }
+            }
+            if (have_hour_seeds[0]) {
+                memcpy(seed_hour, hour_seeds[0], sizeof(seed_hour));
+                have_seed_hour = 1;
             }
             if (!have_seed_hour) {
                 fprintf(stderr,
@@ -2077,250 +2115,96 @@ static int proxy_mode(const char *dir, const char *passphrase,
     }
 
     if (do_bs_get) {
-        junq_proxy_target target;
-        junq_blind_msg msg;
-        uint64_t seq = 1u;
+        uint32_t columns[MAX_BS_HOURS];
+        size_t column_count = 0u;
+        size_t k;
 
         junq_storage_params_default(&params);
         if (bs_columns != 0u) {
             params.column_count = bs_columns;
         }
-        if (!have_column) {
-            if (junq_storage_column_for_salt(
-                    &params, seed_hour, (const uint8_t *)salt_text,
-                    strlen(salt_text), &col) != JUNQ_OK) {
-                fprintf(stderr, "cannot derive column\n");
-                goto cleanup;
-            }
-        }
-        if (col >= params.column_count) {
-            fprintf(stderr, "column out of range (max %u)\n",
-                    params.column_count - 1u);
-            goto cleanup;
-        }
-        ctx.proxy_count = 0u;
-        ctx.proxy_bad = 0u;
-        ctx.proxy_overflow = 0u;
-        proxy_make_target(&target,
-                          bs_global
-                              ? (uint8_t)JUNQ_PROXY_TARGET_BS_GLOBAL
-                              : (uint8_t)JUNQ_PROXY_TARGET_BS_LOCAL,
-                          &route.hops[hop_count - 1u].node_id);
-        if (junq_clock_now_ms(&clock, &now_ms) != JUNQ_OK ||
-            proxy_send_open(client, &circuit, PROXY_SESSION_BS, &target,
-                            now_ms) != JUNQ_OK) {
-            fprintf(stderr, "proxy open failed\n");
-            goto cleanup;
-        }
-        proxy_pump_ms(transport, service, &clock, &cover,
-                      (unsigned)((open_wait_ms > 60000u) ? 60000u
-                                                         : open_wait_ms));
-        memset(&msg, 0, sizeof(msg));
-        msg.op = JUNQ_BLIND_OP_GET_COLUMN;
-        msg.request_id = 2u;
-        msg.column = col;
-        msg.generation_version = 0u;
-        if (junq_clock_now_ms(&clock, &now_ms) != JUNQ_OK ||
-            proxy_send_blind(client, &circuit, PROXY_SESSION_BS, &msg,
-                             NULL, 0u, seq, now_ms) != JUNQ_OK) {
-            fprintf(stderr, "proxy send failed\n");
-            goto cleanup;
-        }
-        {
-            uint64_t deadline = 0u;
-            uint16_t response_chunks = 0u;
-            int ready = 0;
-
-            if (junq_clock_now_ms(&clock, &now_ms) != JUNQ_OK) {
-                goto cleanup;
-            }
-            deadline = now_ms + wait_ms;
-            while (junq_clock_now_ms(&clock, &now_ms) == JUNQ_OK &&
-                   now_ms <= deadline) {
-                int state;
-
-                (void)junq_transport_poll(transport, now_ms, 64u);
-                (void)junq_service_tick(service, now_ms);
-                proxy_cover_tick(&cover, now_ms);
-                if (ctx.proxy_bad != 0u) {
-                    break;
+        if (have_column) {
+            columns[column_count++] = column_arg;
+        } else {
+            for (k = 0u; k < (size_t)bs_hours; k++) {
+                if (!have_hour_seeds[k]) {
+                    if (k == 0u) {
+                        fprintf(stderr, "seed history has no current "
+                                        "hour-start epoch\n");
+                        goto cleanup;
+                    }
+                    fprintf(stderr, "seed history has no seed for "
+                                    "hour offset %zu; skipping\n", k);
+                    continue;
                 }
-                state = proxy_blind_get_ready(&ctx, 2u, &response_chunks);
-                if (state < 0) {
-                    fprintf(stderr, "bad column response\n");
+                if (junq_storage_column_for_salt(
+                        &params, hour_seeds[k],
+                        (const uint8_t *)salt_text, strlen(salt_text),
+                        &col) != JUNQ_OK) {
+                    fprintf(stderr, "cannot derive column\n");
                     goto cleanup;
                 }
-                if (state > 0) {
-                    ready = 1;
-                    break;
-                }
-                junq_cli_sleep_ms(10u);
+                columns[column_count++] = col;
             }
-            if (!ready) {
-                fprintf(stderr, "column response timeout (bad=%u)\n",
-                        ctx.proxy_bad);
-                goto cleanup;
-            }
-            if (ctx.proxy_overflow != 0u) {
-                fprintf(stderr, "column response too large\n");
+        }
+        if (column_count == 0u) {
+            fprintf(stderr, "no columns to read\n");
+            goto cleanup;
+        }
+        for (k = 0u; k < column_count; k++) {
+            if (columns[k] >= params.column_count) {
+                fprintf(stderr, "column out of range (max %u)\n",
+                        params.column_count - 1u);
                 goto cleanup;
             }
         }
-        {
-            uint8_t *out_buf = (uint8_t *)calloc(1u, PROXY_BS_RX_MAX);
-            size_t total_expected = 0u;
-            int first = 1;
+        opened = (uint8_t *)calloc(1u, params.record_size);
+        if (opened == NULL) {
+            fprintf(stderr, "out of memory\n");
+            goto cleanup;
+        }
+        for (k = 0u; k < column_count; k++) {
+            uint8_t *column_buf =
+                (uint8_t *)calloc(1u, PROXY_BS_RX_MAX);
+            size_t column_len = 0u;
+            int column_error = 0;
+            size_t records;
 
-            if (out_buf == NULL) {
+            if (column_buf == NULL) {
                 fprintf(stderr, "out of memory\n");
                 goto cleanup;
             }
-            for (i = 0u; i < ctx.proxy_count; i++) {
-                junq_blind_msg reply;
-                const uint8_t *reply_payload = NULL;
-                size_t reply_len = 0u;
+            if (!proxy_get_column_raw(
+                    client, &circuit, &ctx, transport, service, &clock,
+                    &cover, &route.hops[hop_count - 1u].node_id, bs_global,
+                    PROXY_SESSION_BS, columns[k], wait_ms, open_wait_ms,
+                    column_buf, PROXY_BS_RX_MAX, &column_len,
+                    &column_error)) {
+                free(column_buf);
+                fprintf(stderr, "column read failed (error=%d)\n",
+                        column_error);
+                goto cleanup;
+            }
+            printf("column column=%u bytes=%zu records=%zu\n", columns[k],
+                   column_len, column_len / params.record_size);
+            records = column_len / params.record_size;
+            for (i = 0u; i < records; i++) {
+                size_t opened_len = 0u;
 
-                if (junq_blind_msg_decode(ctx.proxy_payloads[i],
-                                          ctx.proxy_payload_len[i], &reply,
-                                          &reply_payload,
-                                          &reply_len) != JUNQ_OK) {
-                    continue;
-                }
-                if (reply.op == (uint8_t)JUNQ_BLIND_OP_ERROR) {
-                    free(out_buf);
-                    fprintf(stderr, "server error result=%d\n",
-                            (int)reply.result);
-                    goto cleanup;
-                }
-                if (reply.op != (uint8_t)JUNQ_BLIND_OP_COLUMN_DATA) {
-                    continue;
-                }
-                if (first) {
-                    total_expected = reply.total_len;
-                    first = 0;
-                }
-                if (reply.chunk_count == 0u ||
-                    reply.chunk_index >= reply.chunk_count) {
-                    free(out_buf);
-                    fprintf(stderr, "bad column chunk\n");
-                    goto cleanup;
-                }
-                if (reply.total_len != total_expected) {
-                    free(out_buf);
-                    fprintf(stderr, "inconsistent column chunks\n");
-                    goto cleanup;
+                if (junq_storage_record_open(
+                        &junq_id, column_buf + i * params.record_size,
+                        params.record_size, opened, params.record_size,
+                        &opened_len, NULL) == JUNQ_OK) {
+                    printf("record %zu: ", i);
+                    if (opened_len != 0u) {
+                        (void)fwrite(opened, 1u, opened_len, stdout);
+                    }
+                    fputc('\n', stdout);
+                } else {
+                    printf("record %zu: <not decryptable>\n", i);
                 }
             }
-            {
-                uint16_t chunk;
-                uint16_t chunk_count = 0u;
-
-                for (i = 0u; i < ctx.proxy_count; i++) {
-                    junq_blind_msg reply;
-                    const uint8_t *reply_payload = NULL;
-                    size_t reply_len = 0u;
-
-                    if (junq_blind_msg_decode(
-                            ctx.proxy_payloads[i], ctx.proxy_payload_len[i],
-                            &reply, &reply_payload, &reply_len) != JUNQ_OK ||
-                        reply.op != (uint8_t)JUNQ_BLIND_OP_COLUMN_DATA) {
-                        continue;
-                    }
-                    chunk_count = reply.chunk_count;
-                    break;
-                }
-                if (chunk_count == 0u && first) {
-                    free(out_buf);
-                    printf("column column=%u bytes=0 records=0\n", col);
-                    rc = 0;
-                    goto cleanup;
-                }
-                for (chunk = 0u; chunk < chunk_count; chunk++) {
-                    int found = 0;
-
-                    for (i = 0u; i < ctx.proxy_count; i++) {
-                        junq_blind_msg reply;
-                        const uint8_t *reply_payload = NULL;
-                        size_t reply_len = 0u;
-
-                        if (junq_blind_msg_decode(
-                                ctx.proxy_payloads[i],
-                                ctx.proxy_payload_len[i], &reply,
-                                &reply_payload,
-                                &reply_len) != JUNQ_OK ||
-                            reply.op !=
-                                (uint8_t)JUNQ_BLIND_OP_COLUMN_DATA ||
-                            reply.chunk_index != chunk) {
-                            continue;
-                        }
-                        found = 1;
-                        if (rx_len + reply_len > PROXY_BS_RX_MAX) {
-                            free(out_buf);
-                            fprintf(stderr, "column data too large\n");
-                            goto cleanup;
-                        }
-                        memcpy(out_buf + rx_len, reply_payload, reply_len);
-                        rx_len += reply_len;
-                        break;
-                    }
-                    if (!found) {
-                        free(out_buf);
-                        fprintf(stderr, "missing column chunk %u\n",
-                                (unsigned)chunk);
-                        goto cleanup;
-                    }
-                }
-                if (chunk_count == 0u) {
-                    free(out_buf);
-                    fprintf(stderr, "server error\n");
-                    goto cleanup;
-                }
-            }
-            {
-                uint8_t *rx_data = out_buf;
-
-                if (rx_len != total_expected) {
-                    free(out_buf);
-                    fprintf(stderr, "column data incomplete (%zu/%zu)\n",
-                            rx_len, total_expected);
-                    goto cleanup;
-                }
-                /* continue using out_buf below */
-                (void)rx_data;
-            }
-            /* Rebind out_buf usage below through rx_data rename. */
-            {
-                uint8_t *rx_data = out_buf;
-
-                printf("column column=%u bytes=%zu records=%zu\n", col,
-                       rx_len, rx_len / params.record_size);
-                opened = (uint8_t *)calloc(1u, params.record_size);
-                if (opened != NULL) {
-                    size_t records = rx_len / params.record_size;
-
-                    for (i = 0u; i < records; i++) {
-                        size_t opened_len = 0u;
-
-                        if (junq_storage_record_open(
-                                &junq_id, rx_data + i * params.record_size,
-                                params.record_size, opened,
-                                params.record_size, &opened_len,
-                                NULL) == JUNQ_OK) {
-                            printf("record %zu: ", i);
-                            if (opened_len != 0u) {
-                                (void)fwrite(opened, 1u, opened_len,
-                                             stdout);
-                            }
-                            fputc('\n', stdout);
-                        } else {
-                            printf("record %zu: <not decryptable>\n", i);
-                        }
-                    }
-                }
-                free(opened);
-                opened = NULL;
-                free(out_buf);
-            }
+            free(column_buf);
         }
         rc = 0;
         goto cleanup;
@@ -2364,6 +2248,7 @@ int main(int argc, char **argv)
     uint64_t from_epoch = 0u;
     uint32_t column_arg = 0u;
     uint32_t bs_columns = 0u;
+    uint32_t bs_hours = 1u;
     int have_column = 0;
     int bs_global = 0;
     int init = 0;
@@ -2443,6 +2328,16 @@ int main(int argc, char **argv)
                 return 2;
             }
             bs_columns = (uint32_t)value;
+        } else if (strcmp(argv[i], "--bs-hours") == 0 && i + 1 < argc) {
+            char *end = NULL;
+            unsigned long value = strtoul(argv[++i], &end, 10);
+
+            if (end == argv[i] || *end != '\0' || value < 1u ||
+                value > MAX_BS_HOURS) {
+                fprintf(stderr, "bad --bs-hours\n");
+                return 2;
+            }
+            bs_hours = (uint32_t)value;
         } else if (strcmp(argv[i], "--open-wait-ms") == 0 &&
                    i + 1 < argc) {
             char *end = NULL;
@@ -2529,7 +2424,7 @@ int main(int argc, char **argv)
                               fc_get, bs_global, to_file, message, salt,
                               have_column, column_arg, from_epoch, wait_ms,
                               cover_ms, history_out, open_wait_ms,
-                              bs_columns);
+                              bs_columns, bs_hours);
         }
         if (peer == NULL || to_file == NULL || hop_count == 0u) {
             fprintf(stderr, "--send/--chat need --peer, --hop and --to\n");
