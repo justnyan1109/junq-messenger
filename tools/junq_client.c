@@ -18,10 +18,10 @@
 #include "circuit/circuit_wire.h"
 
 #define MAX_HOPS 3u
-#define MAX_BS_HOURS 2u
-#define MAX_HISTORY_ENTRIES 512u
-#define MAX_PROXY_RESPONSES 32u
-#define PROXY_HISTORY_REQ_SIZE 65536u
+#define MAX_BS_HOURS 6u
+#define MAX_HISTORY_ENTRIES 1500u
+#define MAX_PROXY_RESPONSES 48u
+#define PROXY_HISTORY_REQ_SIZE 196608u
 #define PROXY_BS_RX_MAX (2u * 1024u * 1024u)
 #define PROXY_SESSION_HISTORY 41u
 #define PROXY_SESSION_BS 42u

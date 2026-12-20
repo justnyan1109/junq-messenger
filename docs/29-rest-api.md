@@ -143,17 +143,18 @@
 | `GET /api/junq/network` | auth | — | `{network}` — `peer`, `relay_hop`, статус worker |
 | `POST /api/junq/network` | сессия | `{peer?, relay_hop?}` | `{network}` |
 | `GET /api/junq/storage` | auth | — | `{storage}` — конфиг BS, worker, получатели |
-| `POST /api/junq/storage/config` | сессия | `{mode: "global"/"local", peer?, target_hop?, columns?}` | `{storage}` |
+| `POST /api/junq/storage/config` | сессия | `{mode: "global"/"local", peer?, target_hop?, columns?, hours?: 1..6}` | `{storage}` |
 | `POST /api/junq/storage/put` | `full` (write) | `{message, salt?, column?, to_pub?, mode?, peer?, target_hop?, columns?}` | `{ok, column, result, error, ...}` |
-| `POST /api/junq/storage/get` | `full` (write) | `{salt?, column?, hours?: 1\|2, mode?, ...}` | `{ok, column, columns, bytes, records, messages, error, ...}` |
+| `POST /api/junq/storage/get` | `full` (write) | `{salt?, column?, hours?: 1..6, mode?, ...}` | `{ok, column, columns, bytes, records, messages, error, ...}` |
 | `POST /api/junq/storage/first-contact` | `full` (write) | `{to_pub, message, salt?, ...}` | `{ok, service_column, content_column, salt, ...}` |
 | `POST /api/junq/storage/first-contact/get` | `full` (write) | `{...}` | `{ok, salt, service_column, content_column, messages, ...}` |
 | `POST /api/junq/storage/history` | `full` (write) | `{from_epoch?, ...}` | `{ok, entries_count, head_epoch, verified, ...}` |
 | `POST /api/junq/storage/offline-check` | `full` (write) | `{}` | `{ok, delivered, acks, receipts, chats}` |
 
-`hours: 2` в `storage/get` читает текущий и предыдущий hour-start столбцы
-mailbox'а; `offline-check` всегда использует окно 2 часа. Параметр
-`columns` в `columns`-ответе — список `{column, bytes, records}`.
+`hours: 1..6` в `storage/get` читает текущий и до 5 предыдущих hour-start
+столбцов mailbox'а; `offline-check` использует окно `hours` из настроек BS
+(по умолчанию 6). Параметр `columns` в ответе — список
+`{column, bytes, records}`.
 
 ## 4. SSE `/api/events`
 

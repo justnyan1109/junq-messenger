@@ -43,8 +43,10 @@
 1. **PoW для leaf/worker**: сетевой seed/beacon sync или role split +
    проверка admission/route-ticket; production-юниты с
    `--require-pow 1 --pow-min-bits 0`.
-2. **Cross-hour mailbox**: окно >2 часов (6/24) с выборкой seed по epoch,
-   first-contact cross-hour, retention/очистка.
+2. **Cross-hour mailbox**: ✅ окно 1–6 часов (по умолчанию 6, настройка
+   `hours` в UI/API; cap истории 1500 записей, ответ ~196 КБ) проверено на
+   полной 6-часовой истории; ⏳ first-contact cross-hour, retention/очистка
+   и окно >6 часов (нужна пагинация seed-истории).
 3. **Seed-history/sync**: автозагрузка истории и/или официальное решение
    оставить sync ручным; периодический BS-global worker при необходимости.
 4. **Доверие/ключи**: несколько trusted entry или явные роли entry/

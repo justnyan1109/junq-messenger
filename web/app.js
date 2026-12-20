@@ -541,6 +541,7 @@
       el("bs-peer").value = s.peer || "";
       el("bs-target").value = s.target_hop || "";
       el("bs-columns").value = String(s.columns || 8);
+      el("bs-hours").value = String(s.hours || 6);
       const sel = el("bs-recipient");
       const prev = sel.value;
       sel.innerHTML = "";
@@ -582,6 +583,7 @@
       peer: el("bs-peer").value.trim(),
       target_hop: el("bs-target").value.trim(),
       columns: Number(el("bs-columns").value || 8),
+      hours: Number(el("bs-hours").value || 6),
       salt: el("bs-salt").value.trim(),
       to_pub: el("bs-recipient").value || "",
       message: el("bs-message").value.trim(),
@@ -596,10 +598,11 @@
     const peer = el("bs-peer").value.trim();
     const target_hop = el("bs-target").value.trim();
     const columns = Number(el("bs-columns").value || 8);
+    const hours = Number(el("bs-hours").value || 6);
     try {
       const data = await api("/api/junq/storage/config", {
         method: "POST",
-        body: { mode, peer, target_hop, columns },
+        body: { mode, peer, target_hop, columns, hours },
       });
       state.storage = data.storage || state.storage;
       toast("Настройки BS сохранены");

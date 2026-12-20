@@ -134,7 +134,8 @@ def offline_mailbox_salt(node_a: str, node_b: str) -> str:
 
 
 # Offline mailbox reads the current and previous hour-start columns.
-OFFLINE_MAILBOX_HOURS = 2
+OFFLINE_MAILBOX_HOURS = 6
+OFFLINE_MAILBOX_MAX_HOURS = 6
 
 
 def valid_hop_spec(spec: str) -> bool:
@@ -1168,6 +1169,7 @@ class AppState:
                     "target_hop": "",
                     "effective_target_hop": "",
                     "columns": 8,
+                    "hours": OFFLINE_MAILBOX_HOURS,
                     "recipients": [],
                 }
             network = junq.get("network") if isinstance(junq.get("network"), dict) else {}
@@ -1183,6 +1185,12 @@ class AppState:
                 columns = 8
             if columns < 1 or columns > 256:
                 columns = 8
+            try:
+                hours = int(cfg.get("hours", OFFLINE_MAILBOX_HOURS))
+            except (TypeError, ValueError):
+                hours = OFFLINE_MAILBOX_HOURS
+            if hours < 1 or hours > OFFLINE_MAILBOX_MAX_HOURS:
+                hours = OFFLINE_MAILBOX_HOURS
             profile_dir = self.path.parent / junq.get("dir", "profile")
             own_pub = self.path.parent / junq.get("pub_file", "profile/junq.pub")
             recipients = [{
@@ -1218,11 +1226,13 @@ class AppState:
                 "effective_peer": str(cfg.get("peer") or
                                       network.get("peer", "")).strip(),
                 "columns": columns,
+                "hours": hours,
                 "recipients": recipients,
             }
 
     def update_junq_storage(self, mode: str, target_hop: str,
-                            columns: int, peer: str = "") -> dict:
+                            columns: int, peer: str = "",
+                            hours: int = OFFLINE_MAILBOX_HOURS) -> dict:
         if mode not in ("local", "global"):
             raise ValueError("bad_mode")
         try:
@@ -1231,6 +1241,12 @@ class AppState:
             raise ValueError("bad_columns")
         if columns < 1 or columns > 256:
             raise ValueError("bad_columns")
+        try:
+            hours = int(hours)
+        except (TypeError, ValueError):
+            raise ValueError("bad_hours")
+        if hours < 1 or hours > OFFLINE_MAILBOX_MAX_HOURS:
+            raise ValueError("bad_hours")
         target_hop = str(target_hop or "").strip()
         if target_hop and not valid_hop_spec(target_hop):
             raise ValueError("bad_target_hop")
@@ -1252,11 +1268,13 @@ class AppState:
                 "target_hop": target_hop,
                 "peer": peer,
                 "columns": columns,
+                "hours": hours,
                 "configured": True,
             }
             self._save_locked()
         self.audit("storage_config_updated",
-                   f"{mode} columns={columns} peer={peer or 'relay'} "
+                   f"{mode} columns={columns} hours={hours} "
+                   f"peer={peer or 'relay'} "
                    f"target={short_node(relay_node_id(target_hop))}")
         return self.storage_public()
 
@@ -1407,7 +1425,7 @@ class AppState:
                 hours = int(hours_val)
             except (TypeError, ValueError):
                 raise ValueError("bad_hours")
-            if hours < 1 or hours > 2:
+            if hours < 1 or hours > OFFLINE_MAILBOX_MAX_HOURS:
                 raise ValueError("bad_hours")
         op_args = ["--bs-get", "--bs", ctx["mode"], "--bs-columns",
                    str(ctx["columns"])]
@@ -2217,10 +2235,16 @@ class AppState:
             if not self_id or not item["node_id"]:
                 continue
             salt = offline_mailbox_salt(self_id, item["node_id"])
+            try:
+                mailbox_hours = int(cfg.get("hours", OFFLINE_MAILBOX_HOURS))
+            except (TypeError, ValueError):
+                mailbox_hours = OFFLINE_MAILBOX_HOURS
+            if mailbox_hours < 1 or mailbox_hours > OFFLINE_MAILBOX_MAX_HOURS:
+                mailbox_hours = OFFLINE_MAILBOX_HOURS
             params = {
                 "mode": "global",
                 "salt": salt,
-                "hours": OFFLINE_MAILBOX_HOURS,
+                "hours": mailbox_hours,
                 "columns": cfg.get("columns", 8),
                 "target_hop": cfg.get("target_hop", ""),
                 "peer": cfg.get("peer", ""),
@@ -3443,9 +3467,10 @@ class Handler(http_server.BaseHTTPRequestHandler):
             target_hop = str(data.get("target_hop", "")).strip()
             peer = str(data.get("peer", "")).strip()
             columns = data.get("columns", 8)
+            hours = data.get("hours", OFFLINE_MAILBOX_HOURS)
             try:
                 storage = self.app.update_junq_storage(mode, target_hop,
-                                                       columns, peer)
+                                                       columns, peer, hours)
             except ValueError as exc:
                 status = 409 if str(exc) == "profile_missing" else 400
                 self._send_json(status, {"error": str(exc)})
