@@ -104,44 +104,29 @@
             <div class="chat-title" id="chat-title">Чат</div>
             <div class="chat-status" id="chat-status"></div>
           </div>
-          <div class="chat-header-actions">
-            <button type="button" class="icon-btn" title="Поиск по чату">
-              <svg><use href="#i-search"/></svg>
-            </button>
-            <button type="button" class="icon-btn" title="Ещё">
-              <svg><use href="#i-more"/></svg>
-            </button>
-          </div>
         </header>
         <div class="messages" id="messages"></div>
         <footer class="composer-wrap">
           <div class="compose-options" id="compose-options" aria-label="Параметры отправки">
             <button type="button" class="option-chip" id="opt-pow" title="Стоимость PoW — нажмите, чтобы изменить">
               <svg><use href="#i-bolt"/></svg>
-              <span id="opt-pow-label">PoW: 1 бит · 3 с</span>
+              <span id="opt-pow-label">PoW · 1 бит</span>
             </button>
             <button type="button" class="option-chip" id="opt-hops" title="Число хопов маршрута — нажмите, чтобы изменить">
               <svg><use href="#i-route"/></svg>
-              <span id="opt-hops-label">Маршрут: 3 хопа · 3 с</span>
+              <span id="opt-hops-label">Маршрут · 3</span>
             </button>
             <button type="button" class="option-chip active" id="opt-cover" title="Маскировочный трафик">
               <svg><use href="#i-cover"/></svg>
-              <span id="opt-cover-label">Cover: вкл</span>
+              <span id="opt-cover-label">Cover</span>
             </button>
             <button type="button" class="option-chip" id="opt-instant" title="Мгновенная отправка без задержек relay (ослабляет защиту от тайминг-корреляции)">
-              <span id="opt-instant-label">Мгновенно: выкл</span>
+              <span id="opt-instant-label">Мгновенно</span>
             </button>
-            <span class="compose-hint">параметры сообщения</span>
           </div>
           <div class="composer">
-            <button type="button" class="icon-btn composer-icon" title="Прикрепить">
-              <svg><use href="#i-attach"/></svg>
-            </button>
             <div class="composer-input-wrap">
               <textarea id="message-input" rows="1" placeholder="Написать сообщение..." maxlength="4096"></textarea>
-              <button type="button" class="icon-btn composer-smile" title="Эмодзи">
-                <svg><use href="#i-smile"/></svg>
-              </button>
             </div>
             <button type="button" class="send-btn" id="send-btn" title="Отправить">
               <svg><use href="#i-send"/></svg>
@@ -154,14 +139,25 @@
 
   <!-- Settings modal -->
   <div class="modal-backdrop hidden" id="settings-modal">
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal modal-settings" role="dialog" aria-modal="true" aria-labelledby="settings-title">
       <div class="modal-head">
         <h2 id="settings-title">Настройки</h2>
         <button type="button" class="icon-btn modal-close" data-close="settings-modal">
           <svg><use href="#i-close"/></svg>
         </button>
       </div>
-      <div class="modal-body">
+      <div class="modal-body settings-body">
+        <div class="settings-layout">
+          <nav class="settings-nav" aria-label="Разделы настроек">
+            <button type="button" class="settings-nav-btn active" data-settings-tab="profile">Профиль</button>
+            <button type="button" class="settings-nav-btn" data-settings-tab="network">Сеть</button>
+            <button type="button" class="settings-nav-btn" data-settings-tab="storage">Хранилище</button>
+            <button type="button" class="settings-nav-btn" data-settings-tab="security">Безопасность</button>
+            <button type="button" class="settings-nav-btn" data-settings-tab="api">API</button>
+            <button type="button" class="settings-nav-btn" data-settings-tab="diagnostics">Диагностика</button>
+          </nav>
+          <div class="settings-panels">
+        <section class="settings-panel" data-settings-panel="profile">
         <label class="field-label" for="settings-name">Отображаемое имя</label>
         <input class="text-field" id="settings-name" maxlength="64" autocomplete="off">
         <div class="field-label">Оформление</div>
@@ -192,6 +188,8 @@
           <button type="button" class="btn-secondary" id="junq-profile-create">Создать профиль junq</button>
           <button type="button" class="btn-secondary hidden" id="junq-profile-backup">Создать резервную копию</button>
         </div>
+        </section>
+        <section class="settings-panel hidden" data-settings-panel="network">
         <div class="field-label">Сеть junq</div>
         <div class="settings-note">
           Relay peer и входной relay в формате
@@ -203,7 +201,8 @@
         <div class="junq-profile-actions">
           <button type="button" class="btn-secondary" id="net-save">Сохранить сеть</button>
         </div>
-        <div class="settings-divider"></div>
+        </section>
+        <section class="settings-panel hidden" data-settings-panel="storage">
         <div class="field-label">Офлайн-доставка · Blind Storage</div>
         <div class="settings-note" id="bs-note">
           Онлайн-сообщения идут напрямую через onion (c2c). Blind Storage
@@ -250,7 +249,8 @@
           <button type="button" class="btn-secondary" id="bs-history">History</button>
         </div>
         <div class="settings-note bs-result" id="bs-result">Готово к операции.</div>
-        <div class="settings-divider"></div>
+        </section>
+        <section class="settings-panel hidden" data-settings-panel="security">
         <div class="field-label">Безопасность</div>
         <div class="settings-note">
           Смена PIN перешифрует passphrase профиля и завершит другие сессии.
@@ -262,7 +262,8 @@
           <button type="button" class="btn-secondary" id="pin-change">Сменить PIN</button>
         </div>
         <div class="settings-note" id="pin-change-note"></div>
-        <div class="settings-divider"></div>
+        </section>
+        <section class="settings-panel hidden" data-settings-panel="api">
         <div class="field-label">Автоматизация · REST API</div>
         <div class="settings-note">
           Токен для скриптов и ботов: передавайте его в заголовке
@@ -299,15 +300,19 @@
         </div>
         <div class="token-new hidden" id="token-new"></div>
         <div class="token-list" id="token-list"></div>
-        <div class="settings-divider"></div>
-        <div class="field-label">Журнал действий</div>
-        <div class="audit-list" id="audit-list"></div>
-        <div class="settings-divider"></div>
+        </section>
+        <section class="settings-panel hidden" data-settings-panel="diagnostics">
         <div class="field-label">Диагностика</div>
         <div class="bs-actions">
           <button type="button" class="btn-secondary" id="doctor-run">Проверить систему</button>
         </div>
         <div class="settings-note bs-result" id="doctor-result">Нажмите «Проверить систему» для отчёта.</div>
+        <div class="settings-divider"></div>
+        <div class="field-label">Журнал действий</div>
+        <div class="audit-list" id="audit-list"></div>
+        </section>
+          </div>
+        </div>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn-secondary" data-close="settings-modal">Отмена</button>

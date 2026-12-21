@@ -227,14 +227,19 @@
   function updateComposeUi() {
     const p = powInfo(state.compose.powBits);
     const r = routeInfo(state.compose.hops, state.compose.cover);
-    el("opt-pow-label").textContent = `PoW: ${p.bits} бит · ${durationLabel(p.costMs)}`;
-    el("opt-hops-label").textContent =
-      `Маршрут: ${r.hops} ${r.hops === 1 ? "хоп" : "хопа"} · ${durationLabel(r.budgetMs)}`;
-    el("opt-cover-label").textContent = r.cover ? "Cover: вкл" : "Cover: выкл";
+    el("opt-pow-label").textContent = `PoW · ${p.bits} бит`;
+    el("opt-pow").title =
+      `PoW: ${p.bits} бит · ~${durationLabel(p.costMs)} · вес ×${p.weight}`;
+    el("opt-hops-label").textContent = `Маршрут · ${r.hops}`;
+    el("opt-hops").title =
+      `Маршрут: ${r.hops} ${r.hops === 1 ? "хоп" : "хопа"} · бюджет ${durationLabel(r.budgetMs)}`;
+    el("opt-cover-label").textContent = "Cover";
     el("opt-cover").classList.toggle("active", r.cover);
-    el("opt-instant-label").textContent =
-      state.compose.instant ? "Мгновенно: вкл" : "Мгновенно: выкл";
+    el("opt-cover").setAttribute("aria-pressed", r.cover ? "true" : "false");
+    el("opt-instant-label").textContent = "Мгновенно";
     el("opt-instant").classList.toggle("active", !!state.compose.instant);
+    el("opt-instant").setAttribute("aria-pressed",
+      state.compose.instant ? "true" : "false");
   }
 
   function formatDivider(ts) {
@@ -1423,6 +1428,17 @@
     el(id).classList.add("hidden");
   }
 
+  function selectSettingsTab(tab) {
+    document.querySelectorAll(".settings-nav-btn").forEach((btn) => {
+      const active = btn.dataset.settingsTab === tab;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    document.querySelectorAll(".settings-panel").forEach((panel) => {
+      panel.classList.toggle("hidden", panel.dataset.settingsPanel !== tab);
+    });
+  }
+
   function openSettings() {
     el("profile-menu").classList.add("hidden");
     el("menu-btn").setAttribute("aria-expanded", "false");
@@ -1460,6 +1476,7 @@
     document.querySelectorAll(".theme-option").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.theme === state.settingsOriginalTheme);
     });
+    selectSettingsTab("profile");
     openModal("settings-modal");
     loadTokens();
     loadJunqProfile();
@@ -1719,6 +1736,9 @@
     });
     el("open-settings").addEventListener("click", openSettings);
     el("menu-logout").addEventListener("click", logout);
+    document.querySelectorAll(".settings-nav-btn").forEach((btn) => {
+      btn.addEventListener("click", () => selectSettingsTab(btn.dataset.settingsTab));
+    });
 
     el("search-input").addEventListener("input", (ev) => {
       state.search = ev.target.value;
@@ -1761,21 +1781,6 @@
       toast(state.compose.instant
         ? "Мгновенный режим: relay не будут задерживать сообщение"
         : "Обычный режим: задержки relay включены");
-    });
-
-    document.querySelectorAll(".composer-icon").forEach((btn) => {
-      btn.addEventListener("click", () =>
-        toast("Вложения появятся после подключения локального демона")
-      );
-    });
-    document.querySelector(".composer-smile").addEventListener("click", () => {
-      const input = el("message-input");
-      input.value += " 🙂";
-      autoResizeInput();
-      input.focus();
-    });
-    document.querySelectorAll(".chat-header-actions .icon-btn").forEach((btn) => {
-      btn.addEventListener("click", () => toast("Функция появится в следующих версиях"));
     });
 
     document.querySelectorAll("[data-close]").forEach((btn) => {
